@@ -33,12 +33,12 @@ class Parse(unittest.TestCase):
     def test_current_format(self):
         r = us.parse_cli(cli(
             "You are currently using your subscription to power your Claude Code usage\n\n"
-            "Current session: 24% used · 1h 42m of 5h · resets Dec 29 at 1:10am (America/New_York)\n"
-            "Current week (all models): 5% used · day 4 of 7 · resets Jan 1, 2027 at 2pm (America/New_York)\n"
-            "Current week (Fable): 77% used · resets Jan 1, 2027 at 2pm (America/New_York)\n\n"
-            "  69%  Start fresh when you switch tasks"), at(2026, 12, 29, 2, 50))
-        self.assertEqual(r["session"], {"pct": 24.0, "resets_at": at(2026, 12, 29, 6, 10)})
-        self.assertEqual(r["week"], {"pct": 5.0, "resets_at": at(2027, 1, 1, 19)})
+            "Current session: 31% used · 2h 5m of 5h · resets Oct 13 at 9:20am (Europe/Berlin)\n"
+            "Current week (all models): 12% used · day 2 of 7 · resets Jan 3, 2027 at 6pm (Europe/Berlin)\n"
+            "Current week (Fable): 77% used · resets Jan 3, 2027 at 6pm (Europe/Berlin)\n\n"
+            "  69%  Start fresh when you switch tasks"), at(2026, 10, 13, 4, 25))
+        self.assertEqual(r["session"], {"pct": 31.0, "resets_at": at(2026, 10, 13, 7, 20)})
+        self.assertEqual(r["week"], {"pct": 12.0, "resets_at": at(2027, 1, 3, 17)})
 
     def test_desktop_fixtures(self):
         now = at(2026, 10, 13, 5)
@@ -80,6 +80,15 @@ class Parse(unittest.TestCase):
                 self.assertEqual(us.parse_reset(text, now), want)
 
 
+    def test_the_hour_that_repeats(self):
+        # Berlin, 25 Oct 2026: 02:30 comes at 00:30 and again at 01:30 UTC.
+        text = "resets Oct 25 at 2:30am (Europe/Berlin)"
+        first, second = at(2026, 10, 25, 0, 30), at(2026, 10, 25, 1, 30)
+        self.assertEqual(us.parse_reset(text, first - 60), first)
+        for now in (first, first + 600, second - 60, second + 60):
+            self.assertEqual(us.parse_reset(text, now), second)
+
+
 class Reply(unittest.TestCase):
     def test_counts_down(self):
         now = at(2026, 1, 31, 12)
@@ -99,7 +108,7 @@ class Reply(unittest.TestCase):
 class Schedule(unittest.TestCase):
     def setUp(self):
         self.answers, self.now = [], 1e9
-        self.source = us.Source(lambda: self.next_answer())
+        self.source = us.Source(lambda: self.next_answer(), lambda: True)
         self.source.log = lambda line: None
 
     def next_answer(self):
@@ -128,6 +137,15 @@ class Schedule(unittest.TestCase):
             self.now = self.source.next_at
         self.assertEqual(self.wait(reading(self.now)), us.POLL_RUNNING)
         self.now = self.source.next_at
+        self.assertEqual(self.wait(us.UsageError("x")), 600)
+
+    def test_offline_is_not_a_miss(self):
+        self.source.online = lambda: False
+        for _ in range(5):
+            self.source.tick(self.now)
+            self.assertEqual(self.source.next_at, self.now + us.OFFLINE_RETRY)
+            self.now = self.source.next_at
+        self.source.online = lambda: True
         self.assertEqual(self.wait(us.UsageError("x")), 600)
 
     def test_clock_set_back(self):
@@ -163,6 +181,23 @@ class Http(unittest.TestCase):
         status, body = get("/usage.json")
         self.assertEqual((status, body["session_pct"]), (200, 40.0))
         self.assertEqual(get("/etc/passwd")[0], 404)
+        self.assertTrue(us.answers(server.server_port))
+
+    def test_another_program_on_the_port(self):
+        class Other(us.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"hello")
+
+            def log_message(self, *args):
+                pass
+
+        server = us.ThreadingHTTPServer(("127.0.0.1", 0), Other)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.assertFalse(us.answers(server.server_port))
 
 
 class Service(unittest.TestCase):

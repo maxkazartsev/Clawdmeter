@@ -41,7 +41,7 @@ needs Claude Code signed in to a subscription, and nothing else to install:
 it survives a new IP address. The numbers come from `claude -p /usage`, which
 uses no tokens and never starts a 5-hour window. They are read every 5
 minutes while a window runs, else every 12. After a failed read it waits 10 to
-30 minutes, and a reading older than 30 minutes is no longer served. The
+30 minutes (30 seconds when the Mac is offline), and a reading older than 30 minutes is no longer served. The
 meters go stale while the Mac sleeps.
 
 Anyone on the same network can read the percentages and reset times. Nothing
@@ -92,6 +92,8 @@ numbers stay on screen and dim after 90 s without a good reply ("Stale").
 Until the first good reply the pairing hint shows, as without Wi-Fi. A server
 that keeps repeating an old reading still counts as good: the age of
 `updated` isn't checked.
+
+![Live, stale and recovered meters on an AMOLED-2.16](images/wifi-source-amoled-216.png)
 
 The serial monitor logs each poll and the free heap once both radios are up.
 The serial command `wifi` prints the state as JSON: signal, last HTTP status

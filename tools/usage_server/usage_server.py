@@ -25,6 +25,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -41,6 +43,7 @@ LOG = HOME / "Library/Logs/clawdmeter-usage-server.log"
 POLL_RUNNING = 300        # a 5-hour window is running
 POLL_IDLE = 720           # none is
 MIN_GAP = 120
+OFFLINE_RETRY = 30        # no network yet, e.g. just after waking up: not a miss
 MISS_PAUSES = (600, 1200, 1800)
 MAX_AGE = 1800            # an older reading isn't served: the board shows "Stale"
 CLI_TIMEOUT = 30
@@ -85,6 +88,8 @@ def parse_reset(text, now):
             days = [today + dt.timedelta(d) for d in (-1, 0, 1)]
         for d in days:
             at = dt.datetime.combine(d, clock, tz).timestamp()
+            if at <= now:   # the hour that repeats when clocks go back: its second pass
+                at = dt.datetime.combine(d, clock, tz).replace(fold=1).timestamp()
             if m["year"] or at >= oldest:
                 return at
     except (ValueError, KeyError, OSError):   # not a date, or an unknown zone
@@ -152,11 +157,21 @@ def read_usage():
     return parse_cli(p.stdout or p.stderr, time.time())
 
 
+def online():
+    """Whether Claude's API can be reached (a bare connection, no request)."""
+    try:
+        socket.create_connection(("api.anthropic.com", 443), timeout=5).close()
+        return True
+    except OSError:
+        return False
+
+
 class Source:
     """Keeps the last reading and decides when to take the next one."""
 
-    def __init__(self, read=read_usage):
+    def __init__(self, read=read_usage, online=online):
         self.read = read
+        self.online = online
         self.reading = None
         self.misses = 0
         self.next_at = 0.0
@@ -165,6 +180,10 @@ class Source:
     def tick(self, now):
         # The second test: the clock was set back.
         if now < self.next_at <= now + max(MISS_PAUSES):
+            return
+        if not self.online():
+            self.next_at = now + OFFLINE_RETRY
+            self.log("offline")
             return
         try:
             r = self.read()
@@ -222,7 +241,10 @@ def make_server(source, port, host=""):
 
 
 def url(port):
-    return "http://%s.local:%d/usage.json" % (socket.gethostname().split(".")[0], port)
+    # The Bonjour name; the host name can be another one.
+    p = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True)
+    name = p.stdout.strip() or socket.gethostname().split(".")[0]
+    return "http://%s.local:%d/usage.json" % (name, port)
 
 
 def serve(port):
@@ -242,7 +264,9 @@ def launchctl(*args):
 
 
 def service_plist(script, port):
-    env = {"PATH": os.pathsep.join([str(Path(find_claude()).parent), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])}
+    # An npm-installed claude is a Node script and needs `node` too.
+    tools = [str(Path(t).parent) for t in (find_claude(), shutil.which("node")) if t]
+    env = {"PATH": os.pathsep.join(tools + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])}
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         env["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
     return {
@@ -255,6 +279,19 @@ def service_plist(script, port):
         "StandardOutPath": str(LOG),
         "StandardErrorPath": str(LOG),
     }
+
+
+def answers(port):
+    """Whether this server, not another program, answers on `port`."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/usage.json" % port, timeout=2) as r:
+            body = r.read(1000)
+    except urllib.error.HTTPError as e:
+        with e:
+            body = e.read(1000)
+    except OSError:
+        return False
+    return b"session_pct" in body or b"no recent usage" in body
 
 
 def stop_service():
@@ -278,6 +315,14 @@ def install(port):
     p = launchctl("bootstrap", "gui/%d" % os.getuid(), str(PLIST))
     if p.returncode:
         raise UsageError("launchctl: %s" % (p.stderr or p.stdout).strip())
+    for _ in range(20):
+        if answers(port):
+            break
+        time.sleep(0.5)
+    else:
+        stop_service()
+        PLIST.unlink(missing_ok=True)
+        raise UsageError("the server didn't start; port %d may be taken (try --port). Log: %s" % (port, LOG))
     print("Running, and at every login. URL for the board:\n  %s\nLog: %s" % (url(port), LOG))
 
 
