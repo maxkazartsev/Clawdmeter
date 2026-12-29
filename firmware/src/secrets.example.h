@@ -9,5 +9,10 @@
 // The ESP32-S3 joins 2.4 GHz networks only.
 #define CLAWD_WIFI_SSID  ""
 #define CLAWD_WIFI_PASS  ""   // "" for an open network
+// Up to two more networks, e.g. a phone's hotspot; the board tries them in turn.
+#define CLAWD_WIFI_SSID_2  ""
+#define CLAWD_WIFI_PASS_2  ""
+#define CLAWD_WIFI_SSID_3  ""
+#define CLAWD_WIFI_PASS_3  ""
 #define CLAWD_USAGE_URL  ""   // http:// or https://, see docs/wifi-source.md
 #define CLAWD_BLUETOOTH  1    // 0: Wi-Fi only, Bluetooth never starts

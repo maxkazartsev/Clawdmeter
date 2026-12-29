@@ -183,6 +183,22 @@ class Http(unittest.TestCase):
         self.assertEqual(get("/etc/passwd")[0], 404)
         self.assertTrue(us.answers(server.server_port))
 
+    def test_key(self):
+        source = us.Source()
+        source.reading = reading(time.time())
+        server = us.make_server(source, 0, "127.0.0.1", key="s3cret")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d/usage.json" % server.server_port
+        with urllib.request.urlopen(base + "?key=s3cret", timeout=5) as r:
+            self.assertEqual(json.load(r)["session_pct"], 40.0)
+        for query in ("", "?key=", "?key=s3cre", "?key=S3CRET", "?key=%D1%8F", "?k=s3cret"):
+            with self.subTest(query), self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + query, timeout=5)
+            self.assertEqual(e.exception.code, 404)
+            e.exception.close()
+
     def test_another_program_on_the_port(self):
         class Other(us.BaseHTTPRequestHandler):
             def do_GET(self):

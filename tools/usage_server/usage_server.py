@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve this Mac's Claude Code usage to a Clawdmeter on Wi-Fi.
+"""Serve your Claude Code usage to a Clawdmeter on Wi-Fi.
 
     /usr/bin/python3 usage_server.py once        print the current usage and exit
     /usr/bin/python3 usage_server.py serve       run in this terminal
@@ -7,6 +7,9 @@
     /usr/bin/python3 usage_server.py uninstall   stop that and remove it
 
 The board polls http://<this Mac>:8787/usage.json (docs/wifi-source.md).
+`install` and `uninstall` are for macOS; on a Linux server, docker-compose.yml
+next to this file runs `serve`. With USAGE_KEY in the environment, only
+/usage.json?key=<USAGE_KEY> is answered.
 
 The numbers come from `claude -p /usage`, which Claude Code answers itself: it
 sends no message, uses no tokens and never starts a 5-hour window. This
@@ -15,6 +18,7 @@ program doesn't read the Claude sign-in. Standard library only, Python 3.9+.
 
 import argparse
 import datetime as dt
+import hmac
 import json
 import os
 import plistlib
@@ -29,12 +33,14 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 PORT = 8787
 LABEL = "com.clawdmeter.usage-server"
 HOME = Path.home()
-APP_DIR = HOME / "Library/Application Support/Clawdmeter Usage Server"
+APP_DIR = HOME / ("Library/Application Support/Clawdmeter Usage Server" if sys.platform == "darwin"
+                  else ".local/state/clawdmeter-usage-server")
 PLIST = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
 LOG = HOME / "Library/Logs/clawdmeter-usage-server.log"
 
@@ -213,13 +219,16 @@ class Source:
 
 # ---- Serving ----
 
-def make_server(source, port, host=""):
+def make_server(source, port, host="", key=""):
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
 
         def do_GET(self):
-            if self.path.split("?")[0] != "/usage.json":
-                return self.answer(404, {"error": "only /usage.json"})
+            url = urlsplit(self.path)
+            given = parse_qs(url.query).get("key", [""])[0]
+            # A wrong key looks like any other wrong address.
+            if url.path != "/usage.json" or (key and not hmac.compare_digest(given.encode(), key.encode())):
+                return self.answer(404, {"error": "not found"})
             body = source.current(time.time())
             if body is None:
                 return self.answer(503, {"error": "no recent usage"})
@@ -249,9 +258,10 @@ def url(port):
 
 def serve(port):
     source = Source()
-    server = make_server(source, port)
+    key = os.environ.get("USAGE_KEY", "")
+    server = make_server(source, port, key=key)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("serving %s" % url(port), flush=True)
+    print("serving /usage.json on port %d%s" % (port, ", with a key" if key else ""), flush=True)
     while True:
         source.tick(time.time())
         time.sleep(5)   # short, so a Mac that wakes up reads again at once
@@ -344,6 +354,8 @@ def main():
     ap.add_argument("command", choices=["once", "serve", "install", "uninstall"])
     ap.add_argument("--port", type=int, default=PORT)
     args = ap.parse_args()
+    if args.command.endswith("install") and sys.platform != "darwin":
+        sys.exit("error: %s is for macOS; see docker-compose.yml" % args.command)
     try:
         if args.command == "once":
             print(json.dumps(reply(read_usage(), time.time()), indent=2))

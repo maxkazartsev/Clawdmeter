@@ -51,6 +51,38 @@ else is served.
 again after an update. An account without a 5-hour limit shows the session at
 0 %, and spend-limited accounts aren't supported.
 
+### A server on the internet
+
+The same program runs on a Linux server with Docker, so the board works away
+from home and with every computer asleep. Claude Code runs there with its own
+sign-in to your account, and `/usage` covers the whole account. It needs a
+reverse proxy with a public certificate, here one that runs in Docker:
+
+```bash
+cd tools/usage_server      # on the server
+printf 'USAGE_KEY=%s\nPROXY_NETWORK=<its network>\n' "$(openssl rand -hex 24)" > .env
+chmod 600 .env
+docker compose up -d --build
+docker exec -it clawdmeter-usage claude auth login    # open the link, paste the code back
+docker restart clawdmeter-usage
+```
+
+Proxy a host name to `clawdmeter-usage:8787`, and set the URL to
+`https://<host name>/usage.json?key=<USAGE_KEY>`. Without the right key the
+answer is 404.
+
+Claude Code sign-ins end after a while (`claude auth status --text` shows
+when), and using it doesn't extend them. The board goes stale then: sign in
+again with the last two commands. A token from `claude setup-token` lasts
+longer, but isn't meant for reading usage. Whoever controls the server can
+use the Claude account signed in there.
+
+### Several networks
+
+`CLAWD_WIFI_SSID_2` and `_3` in `secrets.h` name two more networks, such as a
+phone's hotspot (2.4 GHz: "Maximize Compatibility" on an iPhone). The board
+tries them in turn, up to 15 s each. Networks with a sign-in page don't work.
+
 ### Without Bluetooth
 
 `#define CLAWD_BLUETOOTH 0` in `secrets.h` leaves Bluetooth off: the board

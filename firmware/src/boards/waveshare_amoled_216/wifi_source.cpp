@@ -22,6 +22,18 @@
 #ifndef CLAWD_WIFI_PASS
 #define CLAWD_WIFI_PASS ""
 #endif
+#ifndef CLAWD_WIFI_SSID_2
+#define CLAWD_WIFI_SSID_2 ""
+#endif
+#ifndef CLAWD_WIFI_PASS_2
+#define CLAWD_WIFI_PASS_2 ""
+#endif
+#ifndef CLAWD_WIFI_SSID_3
+#define CLAWD_WIFI_SSID_3 ""
+#endif
+#ifndef CLAWD_WIFI_PASS_3
+#define CLAWD_WIFI_PASS_3 ""
+#endif
 #ifndef CLAWD_USAGE_URL
 #define CLAWD_USAGE_URL ""
 #endif
@@ -31,6 +43,8 @@
 
 #define NVS_NAMESPACE   "wifi_src"
 #define JOIN_RETRY_MS   30000   // not joined after this long: start over
+#define JOIN_NEXT_MS    15000   // ... or, with several networks, try the next one
+#define JOIN_ABSENT_MS  3000    // ... sooner when the network isn't in range
 #define TASK_STACK      10240   // a TLS handshake runs on it
 #define TASK_TICK_MS    250
 
@@ -41,13 +55,19 @@
 #define TLS_TIMEOUT_S   10
 #define BODY_CAP        2048
 
-struct WifiConfig {
+#define MAX_NETWORKS 3
+struct WifiNetwork {
     char ssid[33];
     char pass[65];
+};
+struct WifiConfig {
+    WifiNetwork net[MAX_NETWORKS];   // the first `nets` are set
+    int  nets;
     char url[256];
     bool ble_off;
 };
 static WifiConfig cfg = {};   // written once by config_load(), before the task starts
+static volatile uint8_t net_now = 0;   // the network being joined or in use; set by the network task
 
 enum NetState : uint8_t { NET_OFF, NET_JOINING, NET_ONLINE };
 static const char* const NET_NAMES[] = { "off", "joining", "online" };
@@ -110,12 +130,21 @@ static void config_load(void) {
         Serial.println("Wi-Fi: NVS unavailable");
         return;
     }
+    static const char* const SSIDS[MAX_NETWORKS]  = { CLAWD_WIFI_SSID, CLAWD_WIFI_SSID_2, CLAWD_WIFI_SSID_3 };
+    static const char* const PASSES[MAX_NETWORKS] = { CLAWD_WIFI_PASS, CLAWD_WIFI_PASS_2, CLAWD_WIFI_PASS_3 };
+    // The first network's keys are the ones boards seeded before there were several have.
+    static const char* const SSID_KEYS[MAX_NETWORKS] = { "ssid", "ssid2", "ssid3" };
+    static const char* const PASS_KEYS[MAX_NETWORKS] = { "pass", "pass2", "pass3" };
     if (CLAWD_WIFI_SSID[0]) {
         uint32_t seed = fnv1a(fnv1a(fnv1a(2166136261u, CLAWD_WIFI_SSID), CLAWD_WIFI_PASS), CLAWD_USAGE_URL);
         if (!CLAWD_BLUETOOTH) seed = fnv1a(seed, "ble_off");
+        for (int i = 1; i < MAX_NETWORKS; i++)
+            if (SSIDS[i][0]) seed = fnv1a(fnv1a(fnv1a(seed, SSID_KEYS[i]), SSIDS[i]), PASSES[i]);
         if (!prefs.isKey("seed") || prefs.getUInt("seed") != seed) {
-            prefs.putString("ssid", CLAWD_WIFI_SSID);
-            prefs.putString("pass", CLAWD_WIFI_PASS);
+            for (int i = 0; i < MAX_NETWORKS; i++) {
+                prefs.putString(SSID_KEYS[i], SSIDS[i]);
+                prefs.putString(PASS_KEYS[i], PASSES[i]);
+            }
             prefs.putString("url", CLAWD_USAGE_URL);
             prefs.putBool("ble_off", !CLAWD_BLUETOOTH);
             prefs.putUInt("seed", seed);
@@ -125,8 +154,12 @@ static void config_load(void) {
         prefs.clear();
         Serial.println("Wi-Fi: secrets.h names no network, saved settings cleared");
     }
-    if (prefs.isKey("ssid")) prefs.getString("ssid", cfg.ssid, sizeof(cfg.ssid));
-    if (prefs.isKey("pass")) prefs.getString("pass", cfg.pass, sizeof(cfg.pass));
+    for (int i = 0; i < MAX_NETWORKS; i++) {
+        WifiNetwork n = {};
+        if (prefs.isKey(SSID_KEYS[i])) prefs.getString(SSID_KEYS[i], n.ssid, sizeof(n.ssid));
+        if (prefs.isKey(PASS_KEYS[i])) prefs.getString(PASS_KEYS[i], n.pass, sizeof(n.pass));
+        if (n.ssid[0]) cfg.net[cfg.nets++] = n;
+    }
     if (prefs.isKey("url"))  prefs.getString("url", cfg.url, sizeof(cfg.url));
     if (prefs.isKey("ble_off")) cfg.ble_off = prefs.getBool("ble_off");
     // getString() leaves a value that doesn't fit empty.
@@ -139,7 +172,8 @@ static void config_load(void) {
 
 static void join(void) {
     WiFi.disconnect();
-    WiFi.begin(cfg.ssid, cfg.pass[0] ? cfg.pass : nullptr);
+    const WifiNetwork& n = cfg.net[net_now];
+    WiFi.begin(n.ssid, n.pass[0] ? n.pass : nullptr);
 }
 
 // The body of a GET, NUL-terminated in `body`; false with r->err set.
@@ -297,7 +331,11 @@ static void net_task(void*) {
             }
             // Auto-reconnect gives up on some failures (a wrong password, an
             // access point that is switched off).
-            if (millis() - join_started >= JOIN_RETRY_MS) {
+            const uint32_t patience = cfg.nets == 1 ? JOIN_RETRY_MS
+                                    : why == WIFI_REASON_NO_AP_FOUND ? JOIN_ABSENT_MS : JOIN_NEXT_MS;
+            if (millis() - join_started >= patience) {
+                net_now = (net_now + 1) % cfg.nets;
+                drop_reason = 0;   // the last network's
                 join_started = millis();
                 join();
             }
@@ -310,12 +348,12 @@ static void net_task(void*) {
 
 bool wifi_source_only(void) {
     config_load();
-    return cfg.ble_off && cfg.ssid[0] && cfg.url[0];   // never without any source
+    return cfg.ble_off && cfg.nets && cfg.url[0];   // never without any source
 }
 
 void wifi_source_init(void) {
     config_load();
-    if (!cfg.ssid[0]) {
+    if (!cfg.nets) {
         Serial.println("Wi-Fi: not set up (firmware/src/secrets.example.h), BLE only");
         return;
     }
@@ -329,7 +367,7 @@ void wifi_source_init(void) {
         report_set(NetReport{});
         return;
     }
-    Serial.printf("Wi-Fi: joining \"%s\"\n", cfg.ssid);
+    Serial.printf("Wi-Fi: joining \"%s\"%s\n", cfg.net[0].ssid, cfg.nets > 1 ? " or another saved network" : "");
     if (!cfg.url[0]) Serial.println("Wi-Fi: no server URL (CLAWD_USAGE_URL), nothing to poll");
 }
 
@@ -338,11 +376,11 @@ void wifi_source_tick(void) {
     static bool heap_reported = false;
     const NetReport r = report_get();
     if (r.state == NET_ONLINE && seen.state != NET_ONLINE) {
-        Serial.printf("Wi-Fi: online, %s, %d dBm\n", r.ip, (int)WiFi.RSSI());
+        Serial.printf("Wi-Fi: online on \"%s\", %s, %d dBm\n", cfg.net[net_now].ssid, r.ip, (int)WiFi.RSSI());
         if (!heap_reported) print_heap(wifi_source_only() ? "with Wi-Fi" : "with BLE + Wi-Fi");
         heap_reported = true;
     } else if (r.state == NET_JOINING && r.drop_reason && r.drop_reason != seen.drop_reason) {
-        Serial.printf("Wi-Fi: not connected (%s), retrying\n",
+        Serial.printf("Wi-Fi: not connected to \"%s\" (%s), retrying\n", cfg.net[net_now].ssid,
                       WiFi.disconnectReasonName((wifi_err_reason_t)r.drop_reason));
     }
     if (r.polls_ok != seen.polls_ok) {
@@ -379,8 +417,8 @@ bool wifi_source_has_fed(void) {
 
 void wifi_source_print_status(void) {
     const NetReport r = report_get();
-    char ssid[sizeof(cfg.ssid)];
-    strlcpy(ssid, cfg.ssid, sizeof(ssid));
+    char ssid[sizeof(WifiNetwork::ssid)];
+    strlcpy(ssid, cfg.net[net_now].ssid, sizeof(ssid));
     for (char* c = ssid; *c; c++)
         if (*c == '"' || *c == '\\' || (uint8_t)*c < 0x20) *c = '?';   // keep the JSON valid
     Serial.printf("{\"wifi\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"reason\":%u,"
