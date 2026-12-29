@@ -12,6 +12,9 @@
 
 #if __has_include("../../secrets.h")
 #include "../../secrets.h"
+#define HAVE_SECRETS true
+#else
+#define HAVE_SECRETS false
 #endif
 #ifndef CLAWD_WIFI_SSID
 #define CLAWD_WIFI_SSID ""
@@ -34,7 +37,6 @@
 #define HTTP_TIMEOUT_MS 5000
 #define TLS_TIMEOUT_S   10
 #define BODY_CAP        2048
-#define SAMPLE_FRESH_MS 90000   // ui.cpp's DATA_FRESH_MS: an older sample must not be shown as live
 
 struct WifiConfig {
     char ssid[33];
@@ -94,7 +96,7 @@ static uint32_t fnv1a(uint32_t h, const char* s) {
 }
 
 // secrets.h seeds NVS when it differs from the one that seeded it last; NVS is
-// what the firmware reads.
+// what the firmware reads. A secrets.h without a network clears it.
 static void config_load(void) {
     Preferences prefs;
     if (!prefs.begin(NVS_NAMESPACE, false)) {
@@ -110,10 +112,16 @@ static void config_load(void) {
             prefs.putUInt("seed", seed);
             Serial.println("Wi-Fi: settings from secrets.h saved to NVS");
         }
+    } else if (HAVE_SECRETS && prefs.isKey("ssid")) {
+        prefs.clear();
+        Serial.println("Wi-Fi: secrets.h names no network, saved settings cleared");
     }
     if (prefs.isKey("ssid")) prefs.getString("ssid", cfg.ssid, sizeof(cfg.ssid));
     if (prefs.isKey("pass")) prefs.getString("pass", cfg.pass, sizeof(cfg.pass));
     if (prefs.isKey("url"))  prefs.getString("url", cfg.url, sizeof(cfg.url));
+    // getString() leaves a value that doesn't fit empty.
+    if (!cfg.url[0] && prefs.isKey("url") && prefs.getString("url").length() >= sizeof(cfg.url))
+        Serial.printf("Wi-Fi: the URL is longer than %u characters\n", (unsigned)sizeof(cfg.url) - 1);
     prefs.end();
 }
 
@@ -334,12 +342,12 @@ void wifi_source_tick(void) {
     seen = r;
 }
 
-bool wifi_source_take(UsageData* out) {
+bool wifi_source_take(UsageData* out, uint32_t max_age_ms) {
     bool ok = false;
     portENTER_CRITICAL(&report_lock);
     if (sample_new) {
         sample_new = false;
-        if (millis() - report.last_ok_ms < SAMPLE_FRESH_MS) {
+        if (millis() - report.last_ok_ms < max_age_ms) {
             *out = sample;
             ok = true;
         }
@@ -356,10 +364,14 @@ bool wifi_source_has_fed(void) {
 
 void wifi_source_print_status(void) {
     const NetReport r = report_get();
+    char ssid[sizeof(cfg.ssid)];
+    strlcpy(ssid, cfg.ssid, sizeof(ssid));
+    for (char* c = ssid; *c; c++)
+        if (*c == '"' || *c == '\\' || (uint8_t)*c < 0x20) *c = '?';   // keep the JSON valid
     Serial.printf("{\"wifi\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"reason\":%u,"
                   "\"url\":%s,\"ok\":%lu,\"failed\":%lu,\"http\":%d,\"err\":\"%s\",\"age_s\":%ld,\"stack_free\":%lu,"
                   "\"internal_free\":%u,\"internal_largest\":%u,\"internal_min\":%u,\"psram_free\":%u}\n",
-                  NET_NAMES[r.state], cfg.ssid, r.ip, r.state == NET_ONLINE ? (int)WiFi.RSSI() : 0,
+                  NET_NAMES[r.state], ssid, r.ip, r.state == NET_ONLINE ? (int)WiFi.RSSI() : 0,
                   (unsigned)r.drop_reason,
                   cfg.url[0] ? "true" : "false", (unsigned long)r.polls_ok, (unsigned long)r.polls_failed, r.http, r.err,
                   r.polls_ok ? (long)((millis() - r.last_ok_ms) / 1000) : -1L, (unsigned long)r.stack_free,

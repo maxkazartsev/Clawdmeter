@@ -2,8 +2,9 @@
 
 The firmware can read usage from your own server over Wi-Fi, next to the
 desktop app's Bluetooth link. The board joins the network and polls a URL
-every 60 s. While the app isn't connected over Bluetooth, the meters show the
-server's numbers. While it is connected, the app's numbers win.
+every 60 s. The app's numbers win while it keeps sending them. The meters
+switch to the server's once the app disconnects or hasn't sent usage for 90 s,
+which also covers a computer that holds only the keyboard link.
 
 Boards: `waveshare_amoled_216`. The others don't link the Wi-Fi libraries.
 
@@ -17,8 +18,9 @@ pio run -d firmware -e waveshare_amoled_216 -t upload
 
 The first boot saves the values to NVS, and the firmware reads them from
 there. Later builds without `secrets.h` keep them, and a build with a changed
-`secrets.h` replaces them. A `firmware.bin` built with `secrets.h` contains
-the password: don't share it. The ESP32-S3 joins 2.4 GHz networks only.
+`secrets.h` replaces them (an empty network name in it clears them). A
+`firmware.bin` built with `secrets.h` contains the password: don't share it.
+The ESP32-S3 joins 2.4 GHz networks only.
 
 `https://` URLs are checked against the public CA bundle, so a self-signed
 certificate fails. `http://` works too, and sends everything unencrypted.
@@ -51,11 +53,18 @@ python3 -m http.server 8000      # URL: http://<this computer's IP>:8000/usage.j
 
 A failed poll is retried after 10 s, three times, then every 60 s. The last
 numbers stay on screen and dim after 90 s without a good reply ("Stale").
-Until the first good reply the pairing hint shows, as without Wi-Fi.
+Until the first good reply the pairing hint shows, as without Wi-Fi. A server
+that keeps repeating an old reading still counts as good: the age of
+`updated` isn't checked.
 
 The serial monitor logs each poll and the free heap once both radios are up.
 The serial command `wifi` prints the state as JSON: signal, last HTTP status
 and error, seconds since the last good reply (`age_s`), and free memory.
+
+On an AMOLED-2.16 about 75 KB of internal RAM stays free with both radios up.
+That needs LVGL's 64 KB heap in PSRAM (`LV_MEM_POOL_ALLOC` in the board's
+env): with it in internal RAM 15 KB is left, and as little as 3 KB while
+joining.
 
 ## Code
 

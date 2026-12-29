@@ -578,6 +578,13 @@ static void button_run_release(ButtonSlot slot, ButtonRun* r) {
     *r = ButtonRun{};
 }
 
+// Which source is on the meters: the app while its numbers are fresh, else
+// Wi-Fi. By age, not by the BLE link: the computer keeps that up for the
+// keyboard with the app closed.
+static bool     app_fed = false;      // the app sent usage less than WIFI_SAMPLE_FRESH_MS ago
+static uint32_t app_fed_ms = 0;
+static bool     wifi_shown = false;   // the numbers on the meters came over Wi-Fi
+
 // Everything a new `usage` sets off, whichever source filled it (BLE or Wi-Fi).
 static void on_usage(void) {
     // Fast + slow clock bookkeeping: rate sample (replays skipped),
@@ -620,7 +627,9 @@ static void on_usage(void) {
     if (usage.btn_pwr >= 0)       button_action_set(BTN_SLOT_PWR, usage.btn_pwr);
     if (usage.has_theme) theme_set(usage.theme);
     if (usage.has_fable_color) fable_color_set(usage.fable_color);
-    ui_update(&usage);
+    // The app's "no data" doesn't blank numbers Wi-Fi keeps fresh.
+    if (usage.ok || !wifi_shown) ui_update(&usage);
+    if (usage.ok) wifi_shown = usage.from_wifi;
     // A prompt (or you're back after a gap): you're at the computer,
     // so a dimmed or dark panel wakes before Clawd notices you. A
     // Stop or tool activity doesn't: Claude working alone isn't you.
@@ -768,6 +777,10 @@ void loop() {
 
     if (ble_has_data()) {
         if (parse_json(ble_get_data(), &usage)) {
+            if (usage.ok) {
+                app_fed = true;
+                app_fed_ms = millis();
+            }
             on_usage();
             ota_on_payload();   // a freshly updated image can be kept (ota.h)
             ble_send_ack();
@@ -775,8 +788,12 @@ void loop() {
             ble_send_nack();
         }
     }
-    // Wi-Fi fills in while the app isn't connected.
-    if (bs != BLE_STATE_CONNECTED && wifi_source_take(&usage)) on_usage();
+    // Wi-Fi fills in while the app doesn't deliver, with a sample newer than
+    // the app's last one.
+    const uint32_t app_age = millis() - app_fed_ms;
+    if (app_age >= WIFI_SAMPLE_FRESH_MS) app_fed = false;
+    if (!(app_fed && bs == BLE_STATE_CONNECTED) &&
+        wifi_source_take(&usage, app_fed ? app_age : WIFI_SAMPLE_FRESH_MS)) on_usage();
     ui_set_wifi_feeding(wifi_source_has_fed());
 
     // The mood group also moves without a payload: the 15-min window decays

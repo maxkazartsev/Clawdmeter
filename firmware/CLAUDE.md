@@ -25,7 +25,7 @@ pins and hardware gotchas, which loads when you work in that folder.
 - **Wi-Fi source** (AMOLED-2.16 only): `wifi_source.h`, implemented in the
   board folder over weak no-ops, polls a server on its own task while BLE
   runs; `wifi_payload.cpp` maps the reply onto `UsageData`, and `on_usage()`
-  takes it only while the app isn't connected. Credentials: gitignored
+  takes it only while the app sends no fresh usage. Credentials: gitignored
   `src/secrets.h` → NVS. `docs/wifi-source.md`.
 - **Clawd**: `clawd_director.cpp` owns the rooms and runs the beats;
   `clawd_policy.cpp` holds the pure rules and every timing (`ClawdTuning`,

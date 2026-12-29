@@ -44,6 +44,7 @@ bool wifi_payload_parse(const char* json, UsageData* out, char* updated, size_t 
     d.weekly_pct = weekly;
     d.session_reset_mins = minutes_field(root["session_reset_min"], 1);
     d.weekly_reset_mins = minutes_field(root["weekly_reset_hours"], 60);
+    d.from_wifi = true;
     d.ok = true;
     if (updated && updated_cap) {
         strncpy(updated, root["updated"] | "", updated_cap - 1);

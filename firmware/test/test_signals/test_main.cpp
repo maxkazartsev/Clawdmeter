@@ -249,8 +249,28 @@ static void test_adding_an_account_is_not_a_reset(void) {
     TEST_ASSERT_FALSE(u.account_switched);                   // the first name is a baseline
 }
 
+// The app and the Wi-Fi server read at different times: going from one to the
+// other is a new baseline, and a drop within one is still a reset.
+static void test_source_change_is_not_a_reset(void) {
+    UsageData app = parse("{\"s\":47,\"sr\":90,\"ok\":true}");
+    UsageData wifi = parse("{\"s\":41,\"sr\":90,\"ok\":true}");
+    wifi.from_wifi = true;
+    signals_ingest_at(&app, 1 * MIN);
+    SignalsUpdate u = signals_ingest_at(&wifi, 5 * MIN);
+    TEST_ASSERT_FALSE(u.session_reset);
+    TEST_ASSERT_TRUE(u.meter_kind_changed);
+    wifi.session_pct = 2;
+    u = signals_ingest_at(&wifi, 9 * MIN);
+    TEST_ASSERT_TRUE(u.session_reset);
+    TEST_ASSERT_FALSE(u.meter_kind_changed);
+    u = signals_ingest_at(&app, 13 * MIN);                   // 2 -> 47: no rise either
+    TEST_ASSERT_TRUE(u.meter_kind_changed);
+    TEST_ASSERT_EQUAL_INT(0, u.group_after);
+}
+
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_source_change_is_not_a_reset);
     RUN_TEST(test_account_change_is_not_a_reset);
     RUN_TEST(test_adding_an_account_is_not_a_reset);
     RUN_TEST(test_codex_numbers_never_reach_clawd);

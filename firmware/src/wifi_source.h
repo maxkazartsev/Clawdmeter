@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 #include "data.h"
 
 // Wi-Fi as a second usage source next to BLE (docs/wifi-source.md).
@@ -12,6 +13,9 @@
 
 void wifi_source_init(void);          // setup(), after ble_init(); does nothing without saved credentials
 void wifi_source_tick(void);          // loop(): logs what the network task reports
-bool wifi_source_take(UsageData* out);// loop(): a sample not taken yet and still fresh; `out` untouched otherwise
+// loop(): a sample not taken yet and fetched less than `max_age_ms` ago, the age
+// of whatever it would replace. An older one is dropped; `out` untouched then.
+#define WIFI_SAMPLE_FRESH_MS 90000   // ui.cpp's DATA_FRESH_MS: never show an older one as live
+bool wifi_source_take(UsageData* out, uint32_t max_age_ms);
 bool wifi_source_has_fed(void);       // the server has delivered usage since boot
 void wifi_source_print_status(void);  // serial `wifi`: one JSON line, never the password or the URL

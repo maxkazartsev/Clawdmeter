@@ -1170,7 +1170,8 @@ static void show_data(const UsageData* data, lv_anim_enable_t anim) {
 static void update_view_state(void) {
     if (!usage_group || !pair_group) return;
     int v;
-    if (!has_source()) {
+    // Just cleared the pairing: the hint answers, even with Wi-Fi feeding.
+    if (!has_source() || (pair_hint == PAIR_HINT_CLEARED && !s_ble_connected)) {
         v = 0;  // pairing hint
     } else if (data_received && data_ok && (lv_tick_get() - last_data_ms) < DATA_FRESH_MS) {
         v = 2;  // live usage

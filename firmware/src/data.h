@@ -76,6 +76,7 @@ struct UsageData {
     uint32_t theme[TH_COUNT];// `th` the palette, 0xRRGGBB per token (theme_palette.h)
     bool     has_fable_color;// `fc` present and well-formed
     uint32_t fable_color;    // `fc` the Fable overlay's colour, 0xRRGGBB (fable.h)
+    bool from_wifi;          // the Wi-Fi server's numbers (wifi_payload.h), not the app's
     bool ok;                 // data parse succeeded
     bool valid;              // false until first successful parse
 };

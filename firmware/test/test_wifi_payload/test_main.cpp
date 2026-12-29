@@ -19,6 +19,7 @@ static void test_full_payload(void) {
         &d, updated, sizeof(updated), nullptr));
     TEST_ASSERT_TRUE(d.ok);
     TEST_ASSERT_TRUE(d.valid);
+    TEST_ASSERT_TRUE(d.from_wifi);
     TEST_ASSERT_EQUAL_FLOAT(42, d.session_pct);
     TEST_ASSERT_EQUAL_FLOAT(63, d.weekly_pct);
     TEST_ASSERT_EQUAL_INT(95, d.session_reset_mins);

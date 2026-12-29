@@ -11,6 +11,7 @@ static char     last_event = '\0';
 static int      sessions   = -1;
 static int      meter_kind = -1;   // usage_meter_kind of the last real sample
 static char     sample_account[sizeof(((UsageData*)0)->account)] = "";  // `an` of the last real sample
+static bool     sample_wifi = false;   // the last real sample came over Wi-Fi
 static bool     have_sample_account = false;                            // ... once there's been one
 static char     shown_account[sizeof(((UsageData*)0)->account)] = "";   // `an` of the last payload with one
 static bool     shown_auto = false;  // its `al`
@@ -24,6 +25,7 @@ void signals_clear(void) {
     meter_kind = -1;
     sample_account[0] = '\0';
     have_sample_account = false;
+    sample_wifi = false;
     shown_account[0] = '\0';
     shown_auto = false;
     usage_rate_clear();
@@ -67,12 +69,15 @@ SignalsUpdate signals_ingest_at(const UsageData* d, uint32_t now_ms) {
         // the way) moves between a name and none. Codex payloads never get
         // here, so Claude A, Codex, then Claude A again keeps A's history.
         // An older app never names one: nothing changes for it.
-        if (have_sample_account && strcmp(d->account, sample_account) != 0) {
+        // The other source (Wi-Fi or the app) reads at its own times, and
+        // maybe another account: also a new baseline.
+        if (have_sample_account && (strcmp(d->account, sample_account) != 0 || d->from_wifi != sample_wifi)) {
             usage_rate_restart();
             u.meter_kind_changed = true;
         }
         memcpy(sample_account, d->account, sizeof(sample_account));
         have_sample_account = true;
+        sample_wifi = d->from_wifi;
     }
     // The account on the device changed, or how it was picked (`al`: the
     // most recent one or a chosen one), in any payload naming one,
