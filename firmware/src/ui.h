@@ -18,6 +18,9 @@ void ui_set_reset_time(ResetTimeMode mode);   // countdown, time or both on the 
 void ui_apply_theme(void);          // repaint everything in the live palette (theme_palette.h)
 void ui_tick_anim(void);
 void ui_update_ble_status(ble_state_t state, const char* name, const char* mac);
+// The Wi-Fi source has delivered usage: without BLE the meters stay up (live or
+// stale) instead of the pairing hint.
+void ui_set_wifi_feeding(bool feeding);
 void ui_update_battery(int percent, bool charging, bool usb_power);  // percent < 0 = no battery
 
 // True while the meters show live numbers (connected, data fresh) rather than

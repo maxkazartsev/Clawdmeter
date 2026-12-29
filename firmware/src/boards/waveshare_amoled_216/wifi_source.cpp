@@ -1,10 +1,14 @@
 // The Wi-Fi usage source (wifi_source.h). In the board folder, not the shared
 // code, so PlatformIO links the Wi-Fi libraries for this board only.
 #include "../../wifi_source.h"
+#include "../../wifi_payload.h"
 #include <Arduino.h>
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <memory>
 
 #if __has_include("../../secrets.h")
 #include "../../secrets.h"
@@ -21,8 +25,16 @@
 
 #define NVS_NAMESPACE   "wifi_src"
 #define JOIN_RETRY_MS   30000   // not joined after this long: start over
-#define TASK_STACK      8192
+#define TASK_STACK      10240   // a TLS handshake runs on it
 #define TASK_TICK_MS    250
+
+#define POLL_MS         60000
+#define RETRY_MS        10000   // after a failed poll, so one failure doesn't turn the meters stale (90 s)
+#define RETRY_FAST_MAX  3       // then back to POLL_MS
+#define HTTP_TIMEOUT_MS 5000
+#define TLS_TIMEOUT_S   10
+#define BODY_CAP        2048
+#define SAMPLE_FRESH_MS 90000   // ui.cpp's DATA_FRESH_MS: an older sample must not be shown as live
 
 struct WifiConfig {
     char ssid[33];
@@ -40,8 +52,16 @@ struct NetReport {
     NetState state;
     uint8_t  drop_reason;    // wifi_err_reason_t of the last failed join or drop, 0 = none
     char     ip[16];
+    uint32_t polls_ok, polls_failed;
+    uint32_t last_ok_ms;     // millis() of the last good poll
+    uint32_t took_ms;        // the last poll's duration
+    int      http;           // its HTTP status; negative: HTTPClient's error; 0 = none
+    char     err[48];        // why it failed, "" when it didn't
+    uint32_t stack_free;     // the task's lowest free stack, bytes
 };
 static NetReport report = {};
+static UsageData sample = {};         // the last good poll, under report_lock
+static bool      sample_new = false;  // not taken by the loop yet
 static portMUX_TYPE report_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint8_t drop_reason = 0;   // set by the Wi-Fi event task
 
@@ -104,11 +124,122 @@ static void join(void) {
     WiFi.begin(cfg.ssid, cfg.pass[0] ? cfg.pass : nullptr);
 }
 
+// The body of a GET, NUL-terminated in `body`; false with r->err set.
+static bool fetch(char* body, NetReport* r) {
+    std::unique_ptr<NetworkClient> client;
+    if (strncasecmp(cfg.url, "https://", 8) == 0) {
+        // The core's CA bundle: public certificates verify, self-signed ones fail.
+        extern const uint8_t ca_start[] asm("_binary_x509_crt_bundle_start");
+        extern const uint8_t ca_end[] asm("_binary_x509_crt_bundle_end");
+        NetworkClientSecure* tls = new NetworkClientSecure();
+        tls->setCACertBundle(ca_start, ca_end - ca_start);
+        tls->setHandshakeTimeout(TLS_TIMEOUT_S);
+        client.reset(tls);
+    } else if (strncasecmp(cfg.url, "http://", 7) == 0) {
+        client.reset(new NetworkClient());
+    } else {
+        strlcpy(r->err, "the URL needs http:// or https://", sizeof(r->err));
+        return false;
+    }
+
+    HTTPClient http;   // declared after `client`: it goes first
+    http.setConnectTimeout(HTTP_TIMEOUT_MS);
+    http.setTimeout(HTTP_TIMEOUT_MS);
+    http.setReuse(false);
+    http.useHTTP10(true);   // no chunked replies: the stream is the body
+    http.setUserAgent("clawdmeter");
+    if (!http.begin(*client, cfg.url)) {
+        strlcpy(r->err, "bad URL", sizeof(r->err));
+        return false;
+    }
+    http.addHeader("Accept", "application/json");
+    r->http = http.GET();
+    if (r->http != HTTP_CODE_OK) {
+        if (r->http < 0) strlcpy(r->err, HTTPClient::errorToString(r->http).c_str(), sizeof(r->err));
+        else snprintf(r->err, sizeof(r->err), "HTTP %d", r->http);
+        http.end();
+        return false;
+    }
+
+    // Read by hand: getString() would take a reply of any size.
+    const int size = http.getSize();   // -1 = until the server closes
+    NetworkClient& in = http.getStream();
+    size_t n = 0;
+    const uint32_t started = millis();
+    bool timed_out = false;
+    while (n < BODY_CAP - 1 && (size < 0 || n < (size_t)size)) {
+        const int avail = in.available();
+        if (avail > 0) {
+            const int got = in.read((uint8_t*)body + n, min((size_t)avail, (size_t)(BODY_CAP - 1 - n)));
+            if (got > 0) n += got;
+        } else if (!in.connected()) {
+            break;
+        } else {
+            delay(5);
+        }
+        if (millis() - started >= HTTP_TIMEOUT_MS) {
+            timed_out = true;
+            break;
+        }
+    }
+    body[n] = '\0';
+    http.end();
+    if (timed_out || (size >= 0 && n < (size_t)size && n < BODY_CAP - 1)) {
+        strlcpy(r->err, "reply cut short", sizeof(r->err));
+        return false;
+    }
+    if (n >= BODY_CAP - 1) {
+        strlcpy(r->err, "reply too large", sizeof(r->err));
+        return false;
+    }
+    return true;
+}
+
+// One poll into `sample`; true when it brought usage.
+static bool poll(char* body) {
+    static char last_updated[40] = "";
+    NetReport r = report_get();
+    r.http = 0;
+    r.err[0] = '\0';
+    const uint32_t started = millis();
+    UsageData d;
+    char updated[sizeof(last_updated)];
+    bool ok = fetch(body, &r);
+    if (ok) {
+        const char* why = nullptr;
+        ok = wifi_payload_parse(body, &d, updated, sizeof(updated), &why);
+        if (!ok) strlcpy(r.err, why ? why : "bad JSON", sizeof(r.err));
+    }
+    r.took_ms = millis() - started;
+    r.stack_free = uxTaskGetStackHighWaterMark(nullptr);
+    if (ok) {
+        // The same timestamp again: the server repeats its last reading, which
+        // the rate math must not take for a new one (as `rp` over BLE).
+        d.replay = updated[0] && strcmp(updated, last_updated) == 0;
+        memcpy(last_updated, updated, sizeof(last_updated));
+        r.polls_ok++;
+        r.last_ok_ms = millis();
+    } else {
+        r.polls_failed++;
+    }
+    portENTER_CRITICAL(&report_lock);
+    report = r;
+    if (ok) {
+        // An untaken new reading stays one when a repeat replaces it.
+        if (sample_new && !sample.replay) d.replay = false;
+        sample = d;
+        sample_new = true;
+    }
+    portEXIT_CRITICAL(&report_lock);
+    return ok;
+}
+
 static void net_task(void*) {
     WiFi.persistent(false);   // the credentials live in NVS_NAMESPACE only
     WiFi.setHostname("clawdmeter");
     WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
-        drop_reason = info.wifi_sta_disconnected.reason;
+        const uint8_t why = info.wifi_sta_disconnected.reason;
+        if (why != WIFI_REASON_ASSOC_LEAVE) drop_reason = why;   // that one is join() starting over
     }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     WiFi.mode(WIFI_STA);
     // Modem sleep stays on (the default): the radio is shared with BLE, and
@@ -116,7 +247,10 @@ static void net_task(void*) {
     WiFi.setAutoReconnect(true);
     join();
 
+    char* body = (char*)heap_caps_malloc_prefer(BODY_CAP, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
     uint32_t join_started = millis();
+    uint32_t last_poll = 0, poll_wait = 0;
+    int failures = 0;
     for (;;) {
         NetReport r = report_get();
         if (WiFi.status() == WL_CONNECTED) {
@@ -126,6 +260,13 @@ static void net_task(void*) {
                 drop_reason = 0;
                 strlcpy(r.ip, WiFi.localIP().toString().c_str(), sizeof(r.ip));
                 report_set(r);
+                poll_wait = 0;   // joined: poll now
+                failures = 0;
+            }
+            if (body && cfg.url[0] && millis() - last_poll >= poll_wait) {
+                failures = poll(body) ? 0 : failures + 1;
+                last_poll = millis();
+                poll_wait = failures && failures <= RETRY_FAST_MAX ? RETRY_MS : POLL_MS;
             }
         } else {
             const uint8_t why = drop_reason;
@@ -166,6 +307,7 @@ void wifi_source_init(void) {
         return;
     }
     Serial.printf("Wi-Fi: joining \"%s\"\n", cfg.ssid);
+    if (!cfg.url[0]) Serial.println("Wi-Fi: no server URL (CLAWD_USAGE_URL), nothing to poll");
 }
 
 void wifi_source_tick(void) {
@@ -180,15 +322,47 @@ void wifi_source_tick(void) {
         Serial.printf("Wi-Fi: not connected (%s), retrying\n",
                       WiFi.disconnectReasonName((wifi_err_reason_t)r.drop_reason));
     }
+    if (r.polls_ok != seen.polls_ok) {
+        portENTER_CRITICAL(&report_lock);
+        const UsageData d = sample;
+        portEXIT_CRITICAL(&report_lock);
+        Serial.printf("Wi-Fi: usage %.0f%% / %.0f%%, resets in %d / %d min%s (%lu ms)\n", d.session_pct, d.weekly_pct,
+                      d.session_reset_mins, d.weekly_reset_mins, d.replay ? ", unchanged" : "", (unsigned long)r.took_ms);
+        if (r.polls_ok == 1) print_heap("after the first poll");
+    }
+    if (r.polls_failed != seen.polls_failed) Serial.printf("Wi-Fi: poll failed: %s\n", r.err);
     seen = r;
+}
+
+bool wifi_source_take(UsageData* out) {
+    bool ok = false;
+    portENTER_CRITICAL(&report_lock);
+    if (sample_new) {
+        sample_new = false;
+        if (millis() - report.last_ok_ms < SAMPLE_FRESH_MS) {
+            *out = sample;
+            ok = true;
+        }
+    }
+    portEXIT_CRITICAL(&report_lock);
+    return ok;
+}
+
+bool wifi_source_has_fed(void) {
+    static bool fed = false;
+    if (!fed) fed = report_get().polls_ok > 0;
+    return fed;
 }
 
 void wifi_source_print_status(void) {
     const NetReport r = report_get();
     Serial.printf("{\"wifi\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"reason\":%u,"
+                  "\"url\":%s,\"ok\":%lu,\"failed\":%lu,\"http\":%d,\"err\":\"%s\",\"age_s\":%ld,\"stack_free\":%lu,"
                   "\"internal_free\":%u,\"internal_largest\":%u,\"internal_min\":%u,\"psram_free\":%u}\n",
                   NET_NAMES[r.state], cfg.ssid, r.ip, r.state == NET_ONLINE ? (int)WiFi.RSSI() : 0,
                   (unsigned)r.drop_reason,
+                  cfg.url[0] ? "true" : "false", (unsigned long)r.polls_ok, (unsigned long)r.polls_failed, r.http, r.err,
+                  r.polls_ok ? (long)((millis() - r.last_ok_ms) / 1000) : -1L, (unsigned long)r.stack_free,
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                   (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),

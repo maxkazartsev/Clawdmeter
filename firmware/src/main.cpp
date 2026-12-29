@@ -578,6 +578,69 @@ static void button_run_release(ButtonSlot slot, ButtonRun* r) {
     *r = ButtonRun{};
 }
 
+// Everything a new `usage` sets off, whichever source filled it (BLE or Wi-Fi).
+static void on_usage(void) {
+    // Fast + slow clock bookkeeping: rate sample (replays skipped),
+    // hook activity lift, event dedupe. See signals.h.
+    const SignalsUpdate sig = signals_ingest(&usage);
+    // The account on the device; another one (a button, the app's
+    // choice, its most recent account changing) is named for a moment.
+    ui_set_account(usage.account, usage.account_auto, sig.account_switched);
+    const bool session_reset = sig.session_reset;
+    const int g_before = sig.group_before;
+    const int g_after  = sig.group_after;
+    shown_group = g_after;
+    if (sig.event_fired)
+        Serial.printf("[%lu] hook event '%c' (#%lu)\n", (unsigned long)millis(),
+                      sig.event ? sig.event : '?', (unsigned long)sig.event_seq);
+    // Display sleep first: the quiet hours this payload brings also
+    // decide whether its own chimes sound.
+    if (usage.display_sleep >= 0) display_sleep_set((DisplaySleepMode)usage.display_sleep);
+    if (usage.quiet_hours.begins_in_min) idle_set_quiet_hours(usage.quiet_hours);
+    // 5-hour session limit refilled → ding so the user knows they can
+    // use Claude again (no-op on boards without sound). Gated on the
+    // app's opt-in `c` (reset_chime); the `chime` serial cmd ignores it.
+    if (session_reset && usage.chime && !idle_in_quiet_hours()) {
+        Serial.println("session reset detected — chime");
+        sound_hal_chime();
+    }
+    // Claude Code hook fired on the host: the same ding. Not gated on
+    // `c`: the app only sets `b` when its alert chime is on.
+    if (usage.beep && !idle_in_quiet_hours()) {
+        Serial.println("attention — chime");
+        sound_hal_chime();
+    }
+    if (usage.pace_marker >= 0) pace_marker_set(usage.pace_marker != 0);
+    if (usage.reset_time >= 0)  reset_time_set((ResetTimeMode)usage.reset_time);
+    if (usage.screensaver >= 0) screensaver_set(usage.screensaver);
+    if (usage.tap_face >= 0)    tap_face_set(usage.tap_face != 0);
+    if (usage.rotation >= -1)     rotation_set(usage.rotation);
+    if (usage.btn_primary >= 0)   button_action_set(BTN_SLOT_PRIMARY, usage.btn_primary);
+    if (usage.btn_secondary >= 0) button_action_set(BTN_SLOT_SECONDARY, usage.btn_secondary);
+    if (usage.btn_pwr >= 0)       button_action_set(BTN_SLOT_PWR, usage.btn_pwr);
+    if (usage.has_theme) theme_set(usage.theme);
+    if (usage.has_fable_color) fable_color_set(usage.fable_color);
+    ui_update(&usage);
+    // A prompt (or you're back after a gap): you're at the computer,
+    // so a dimmed or dark panel wakes before Clawd notices you. A
+    // Stop or tool activity doesn't: Claude working alone isn't you.
+    // Display sleep keeps the panel dark through it (display_sleep.h).
+    if (sig.event_fired && (sig.event == 'p' || sig.event == 'b'))
+        idle_note_activity();
+    if (usage.liveliness > 0) liveliness_set(usage.liveliness);
+    if (usage.attn_anim_s >= 0) attn_anim_set(usage.attn_anim_s);
+    director_on_payload(&usage, &sig);
+    if (usage.alert_msg[0]) {
+        Serial.println("attention — mascot");
+        idle_note_activity();
+        director_alert(usage.alert_msg);
+    }
+    if (usage.alert_clear) director_alert_clear();
+    if (g_after != g_before)
+        Serial.printf("usage rate: group %d -> %d (s=%.2f%%)\n",
+            g_before, g_after, usage.session_pct);
+}
+
 void loop() {
     idle_tick();
     ota_ui_tick();   // before drawing: back over anything raised since (the screensaver face)
@@ -705,71 +768,16 @@ void loop() {
 
     if (ble_has_data()) {
         if (parse_json(ble_get_data(), &usage)) {
-            // Fast + slow clock bookkeeping: rate sample (replays skipped),
-            // hook activity lift, event dedupe. See signals.h.
-            const SignalsUpdate sig = signals_ingest(&usage);
-            // The account on the device; another one (a button, the app's
-            // choice, its most recent account changing) is named for a moment.
-            ui_set_account(usage.account, usage.account_auto, sig.account_switched);
-            const bool session_reset = sig.session_reset;
-            const int g_before = sig.group_before;
-            const int g_after  = sig.group_after;
-            shown_group = g_after;
-            if (sig.event_fired)
-                Serial.printf("[%lu] hook event '%c' (#%lu)\n", (unsigned long)millis(),
-                              sig.event ? sig.event : '?', (unsigned long)sig.event_seq);
-            // Display sleep first: the quiet hours this payload brings also
-            // decide whether its own chimes sound.
-            if (usage.display_sleep >= 0) display_sleep_set((DisplaySleepMode)usage.display_sleep);
-            if (usage.quiet_hours.begins_in_min) idle_set_quiet_hours(usage.quiet_hours);
-            // 5-hour session limit refilled → ding so the user knows they can
-            // use Claude again (no-op on boards without sound). Gated on the
-            // app's opt-in `c` (reset_chime); the `chime` serial cmd ignores it.
-            if (session_reset && usage.chime && !idle_in_quiet_hours()) {
-                Serial.println("session reset detected — chime");
-                sound_hal_chime();
-            }
-            // Claude Code hook fired on the host: the same ding. Not gated on
-            // `c`: the app only sets `b` when its alert chime is on.
-            if (usage.beep && !idle_in_quiet_hours()) {
-                Serial.println("attention — chime");
-                sound_hal_chime();
-            }
-            if (usage.pace_marker >= 0) pace_marker_set(usage.pace_marker != 0);
-            if (usage.reset_time >= 0)  reset_time_set((ResetTimeMode)usage.reset_time);
-            if (usage.screensaver >= 0) screensaver_set(usage.screensaver);
-            if (usage.tap_face >= 0)    tap_face_set(usage.tap_face != 0);
-            if (usage.rotation >= -1)     rotation_set(usage.rotation);
-            if (usage.btn_primary >= 0)   button_action_set(BTN_SLOT_PRIMARY, usage.btn_primary);
-            if (usage.btn_secondary >= 0) button_action_set(BTN_SLOT_SECONDARY, usage.btn_secondary);
-            if (usage.btn_pwr >= 0)       button_action_set(BTN_SLOT_PWR, usage.btn_pwr);
-            if (usage.has_theme) theme_set(usage.theme);
-            if (usage.has_fable_color) fable_color_set(usage.fable_color);
-            ui_update(&usage);
+            on_usage();
             ota_on_payload();   // a freshly updated image can be kept (ota.h)
-            // A prompt (or you're back after a gap): you're at the computer,
-            // so a dimmed or dark panel wakes before Clawd notices you. A
-            // Stop or tool activity doesn't: Claude working alone isn't you.
-            // Display sleep keeps the panel dark through it (display_sleep.h).
-            if (sig.event_fired && (sig.event == 'p' || sig.event == 'b'))
-                idle_note_activity();
-            if (usage.liveliness > 0) liveliness_set(usage.liveliness);
-            if (usage.attn_anim_s >= 0) attn_anim_set(usage.attn_anim_s);
-            director_on_payload(&usage, &sig);
-            if (usage.alert_msg[0]) {
-                Serial.println("attention — mascot");
-                idle_note_activity();
-                director_alert(usage.alert_msg);
-            }
-            if (usage.alert_clear) director_alert_clear();
-            if (g_after != g_before)
-                Serial.printf("usage rate: group %d -> %d (s=%.2f%%)\n",
-                    g_before, g_after, usage.session_pct);
             ble_send_ack();
         } else {
             ble_send_nack();
         }
     }
+    // Wi-Fi fills in while the app isn't connected.
+    if (bs != BLE_STATE_CONNECTED && wifi_source_take(&usage)) on_usage();
+    ui_set_wifi_feeding(wifi_source_has_fed());
 
     // The mood group also moves without a payload: the 15-min window decays
     // to Idle on its own and a hook activity lift expires. Nothing needs to

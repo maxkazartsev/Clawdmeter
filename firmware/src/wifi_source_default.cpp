@@ -4,4 +4,6 @@
 // Weak defaults: boards without the Wi-Fi source (wifi_source.h).
 __attribute__((weak)) void wifi_source_init(void) {}
 __attribute__((weak)) void wifi_source_tick(void) {}
+__attribute__((weak)) bool wifi_source_take(UsageData*) { return false; }
+__attribute__((weak)) bool wifi_source_has_fed(void) { return false; }
 __attribute__((weak)) void wifi_source_print_status(void) { Serial.println("{\"wifi\":\"unsupported\"}"); }

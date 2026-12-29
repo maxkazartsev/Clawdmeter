@@ -1,0 +1,66 @@
+# Wi-Fi usage source
+
+The firmware can read usage from your own server over Wi-Fi, next to the
+desktop app's Bluetooth link. The board joins the network and polls a URL
+every 60 s. While the app isn't connected over Bluetooth, the meters show the
+server's numbers. While it is connected, the app's numbers win.
+
+Boards: `waveshare_amoled_216`. The others don't link the Wi-Fi libraries.
+
+## Set up
+
+```bash
+cp firmware/src/secrets.example.h firmware/src/secrets.h   # gitignored
+# fill in the network, the password and the URL, then flash
+pio run -d firmware -e waveshare_amoled_216 -t upload
+```
+
+The first boot saves the values to NVS, and the firmware reads them from
+there. Later builds without `secrets.h` keep them, and a build with a changed
+`secrets.h` replaces them. A `firmware.bin` built with `secrets.h` contains
+the password: don't share it. The ESP32-S3 joins 2.4 GHz networks only.
+
+`https://` URLs are checked against the public CA bundle, so a self-signed
+certificate fails. `http://` works too, and sends everything unencrypted.
+Redirects aren't followed.
+
+## The reply
+
+`200` with one JSON object, under 2 KB:
+
+```json
+{"session_pct":42,"weekly_pct":63,"session_reset_min":95,"weekly_reset_hours":51,"updated":"2026-01-31T12:00:00Z"}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `session_pct`, `weekly_pct` | Required numbers, 0 or more. Without a usable one the reply is an error: no data is never shown as 0 % |
+| `session_reset_min` | Minutes until the session reset. Absent, null or negative: unknown |
+| `weekly_reset_hours` | Hours until the weekly reset, fractions allowed. The same |
+| `updated` | When the server read the numbers. The same value as last time marks the reply as a repeat, which Clawd's usage rate skips |
+
+To try it without a server, serve a file from an otherwise empty folder:
+
+```bash
+mkdir -p /tmp/usage && cd /tmp/usage
+echo '{"session_pct":42,"weekly_pct":63,"session_reset_min":95,"weekly_reset_hours":51,"updated":"1"}' > usage.json
+python3 -m http.server 8000      # URL: http://<this computer's IP>:8000/usage.json
+```
+
+## When it fails
+
+A failed poll is retried after 10 s, three times, then every 60 s. The last
+numbers stay on screen and dim after 90 s without a good reply ("Stale").
+Until the first good reply the pairing hint shows, as without Wi-Fi.
+
+The serial monitor logs each poll and the free heap once both radios are up.
+The serial command `wifi` prints the state as JSON: signal, last HTTP status
+and error, seconds since the last good reply (`age_s`), and free memory.
+
+## Code
+
+`wifi_source.h` is the interface, with weak no-ops in
+`wifi_source_default.cpp`. The implementation is in the board's folder, so
+only that board links the Wi-Fi libraries. `wifi_payload.cpp` maps the reply
+onto `UsageData` (native test `test_wifi_payload`), and `on_usage()` in
+`main.cpp` handles it like a Bluetooth payload.

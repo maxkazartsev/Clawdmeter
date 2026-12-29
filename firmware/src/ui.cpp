@@ -122,8 +122,9 @@ static lv_image_dsc_t battery_dscs[6];  // empty, low, medium, full, charging, p
 // Live meters when data is flowing; the same meters dimmed when the host is
 // connected but no usage update landed within DATA_FRESH_MS (stale: the last
 // numbers stay, visibly not live, and the status line says so); the pairing
-// hint when BLE is down. The corner Clawd stays in his seat in all three:
-// there is only ever one Clawd. Re-evaluated every loop in ui_tick_anim().
+// hint when BLE is down and Wi-Fi hasn't delivered either. The corner Clawd
+// stays in his seat in all three: there is only ever one Clawd. Re-evaluated
+// every loop in ui_tick_anim().
 #define STALE_OPA LV_OPA_40
 static uint32_t  last_data_ms = 0;      // lv_tick when the last valid usage update landed
 static bool      data_received = false; // any valid update since boot
@@ -134,6 +135,8 @@ static const uint32_t DATA_FRESH_MS = 90000;  // usage counts as "live" within t
 // ---- Shared ----
 static lv_image_dsc_t logo_dsc;
 static bool     s_ble_connected = false;   // cached BLE connection state
+static bool     s_wifi_feeding = false;    // ui_set_wifi_feeding
+static bool has_source(void) { return s_ble_connected || s_wifi_feeding; }
 static uint32_t connected_at_ms = 0;       // when we last entered CONNECTED ("Connected" dwell)
 static const uint32_t CONNECTED_SHOW_MS = 5000;   // how long "Connected" holds the status line
 
@@ -1160,14 +1163,14 @@ static void show_data(const UsageData* data, lv_anim_enable_t anim) {
     apply_bar_colors(data);
 }
 
-// Pick the usage-view sub-screen: pairing hint (BLE down), stale meters
+// Pick the usage-view sub-screen: pairing hint (no source), stale meters
 // (connected but data has gone stale: dimmed, last values kept), or the live
 // meters. Only restyles on an actual change. The animated status line stays
 // visible everywhere and names the state.
 static void update_view_state(void) {
     if (!usage_group || !pair_group) return;
     int v;
-    if (!s_ble_connected) {
+    if (!has_source()) {
         v = 0;  // pairing hint
     } else if (data_received && data_ok && (lv_tick_get() - last_data_ms) < DATA_FRESH_MS) {
         v = 2;  // live usage
@@ -1228,7 +1231,7 @@ void ui_tick_anim(void) {
 
     if (still) {
         // One glyph, one word per state; redrawn only when it changes.
-        const char* text = !s_ble_connected ? "Waiting"
+        const char* text = !has_source() ? "Waiting"
                          : view_state == 1 ? (data_received ? "Stale" : "No data") : "Connected";
         if (text != still_shown) {
             still_shown = text;
@@ -1272,7 +1275,7 @@ void ui_tick_anim(void) {
     // Status text by priority. Whimsical messages only when connected & settled.
     const char* text;
     const bool named = account_can_show() && account_moment_on(&account_moments, now);
-    if (!s_ble_connected) {
+    if (!has_source()) {
         text = "Waiting";              // advertising / waiting for a host connection
     } else if (view_state == 1) {      // stale — alternate so it reads as alive AND not live
         // A mono panel doesn't dim stale meters, so the word is the only cue: hold it.
@@ -1318,6 +1321,8 @@ void ui_update_ble_status(ble_state_t state, const char* name, const char* mac) 
     // pair / idle / usage — picked from connection + data freshness.
     update_view_state();
 }
+
+void ui_set_wifi_feeding(bool feeding) { s_wifi_feeding = feeding; }   // update_view_state runs every loop
 
 // The last battery reading, replayed by ui_relayout().
 static struct { int percent; bool charging, usb; bool set; } last_battery = { -1, false, false, false };

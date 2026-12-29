@@ -13,6 +13,7 @@
 //   frame                    frame <w> <h> <brightness> <version> <bytes>\n + RGB565 LE
 //   payload <json>           ok      (delivered as the app's next BLE write)
 //   link <0|1>               ok      (BLE connected / disconnected)
+//   wifi <json>              ok      (the usage server's next good reply; err when it doesn't parse)
 //   cmd <serial line>        ok      (typed into the serial console)
 //   touch <x> <y> <0|1>      ok      (finger down at x,y / up)
 //   button <boot|secondary|pwr> <0|1>   ok
@@ -135,6 +136,9 @@ static void handle(char* req) {
     } else if (!strcmp(req, "payload")) {
         sim_ble_push(arg);
         reply("ok");
+    } else if (!strcmp(req, "wifi")) {
+        if (sim_wifi_push(arg)) reply("ok");
+        else reply("err not usage");
     } else if (!strcmp(req, "link")) {
         sim_ble_set_link(atoi(arg) != 0);
         reply("ok");

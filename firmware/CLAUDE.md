@@ -22,6 +22,11 @@ pins and hardware gotchas, which loads when you work in that folder.
   `usage_rate.cpp`, the slow clock that turns a 15-min window of real samples
   into Idle/Normal/Active/Heavy) → the director. Buttons and serial commands
   are in `main.cpp` too.
+- **Wi-Fi source** (AMOLED-2.16 only): `wifi_source.h`, implemented in the
+  board folder over weak no-ops, polls a server on its own task while BLE
+  runs; `wifi_payload.cpp` maps the reply onto `UsageData`, and `on_usage()`
+  takes it only while the app isn't connected. Credentials: gitignored
+  `src/secrets.h` → NVS. `docs/wifi-source.md`.
 - **Clawd**: `clawd_director.cpp` owns the rooms and runs the beats;
   `clawd_policy.cpp` holds the pure rules and every timing (`ClawdTuning`,
   `clawd_tuning_fast()` under `SIM_FAST`). There is no separate stage:
