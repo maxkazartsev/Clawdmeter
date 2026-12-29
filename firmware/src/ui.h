@@ -21,6 +21,10 @@ void ui_update_ble_status(ble_state_t state, const char* name, const char* mac);
 // The Wi-Fi source has delivered usage: without BLE the meters stay up (live or
 // stale) instead of the pairing hint.
 void ui_set_wifi_feeding(bool feeding);
+// The board's own network for picking another one, with a QR code to join it,
+// in place of the meters; NULL ends it.
+struct WifiSetup;
+void ui_set_wifi_setup(const WifiSetup* setup);
 void ui_update_battery(int percent, bool charging, bool usb_power);  // percent < 0 = no battery
 
 // True while the meters show live numbers (connected, data fresh) rather than

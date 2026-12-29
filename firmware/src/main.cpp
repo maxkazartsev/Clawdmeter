@@ -134,7 +134,8 @@ static bool parse_json(const char* json, UsageData* out) {
 // here.
 static void clear_pairing(const char* why) {
     if (wifi_source_only()) {
-        Serial.println("Pair: Bluetooth is off (CLAWD_BLUETOOTH in secrets.h)");
+        Serial.printf("Bluetooth is off: Wi-Fi setup opened or closed (%s)\n", why);
+        wifi_source_setup_toggle();
         return;
     }
     Serial.printf("Pair: clearing bonds (%s), advertising\n", why);
@@ -222,6 +223,7 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "info") == 0)  send_info();
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
             else if (strcmp(cmd_buf, "ble") == 0) ble_print_status();
+            else if (strcmp(cmd_buf, "wifi_setup") == 0) wifi_source_setup_toggle();
             else if (strcmp(cmd_buf, "wifi") == 0) wifi_source_print_status();
             else if (strcmp(cmd_buf, "disconnect") == 0) ble_disconnect_all();
             else if (strcmp(cmd_buf, "unpair") == 0) {
@@ -758,10 +760,8 @@ void loop() {
             }
         }
 
-        if (!wifi_source_only()) {
-            pair_tick();
-            touch_pair_tick();
-        }
+        pair_tick();
+        touch_pair_tick();
     }
 
     ble_state_t bs = ble_get_state();
@@ -807,6 +807,18 @@ void loop() {
     if (!(app_fed && bs == BLE_STATE_CONNECTED) &&
         wifi_source_take(&usage, app_fed ? app_age : WIFI_SAMPLE_FRESH_MS)) on_usage();
     ui_set_wifi_feeding(wifi_source_has_fed());
+    {
+        static uint32_t shown = 0;
+        WifiSetup setup;
+        const uint32_t rev = wifi_source_setup(&setup);
+        if (rev != shown) {
+            if (!shown) idle_note_activity();   // it needs someone: light the panel
+            shown = rev;
+            ui_set_wifi_setup(rev ? &setup : nullptr);
+            if (rev) Serial.printf("Wi-Fi setup: join \"%s\", then http://192.168.4.1 %s\n", setup.ap, setup.note);
+            else Serial.println("Wi-Fi setup: closed");
+        }
+    }
 
     // The mood group also moves without a payload: the 15-min window decays
     // to Idle on its own and a hook activity lift expires. Nothing needs to

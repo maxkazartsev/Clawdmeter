@@ -30,4 +30,16 @@ bool wifi_source_only(void) {
     return only;
 }
 
+// SIM_WIFI_SETUP=<note>: the setup screen, with that note ("" for none).
+static bool setup_open = getenv("SIM_WIFI_SETUP") != nullptr;
+void wifi_source_setup_toggle(void) { setup_open = !setup_open; }
+uint32_t wifi_source_setup(WifiSetup* out) {
+    if (!setup_open) return 0;
+    const char* note = getenv("SIM_WIFI_SETUP");
+    snprintf(out->ap, sizeof(out->ap), "Clawdmeter-1A2B");
+    snprintf(out->pass, sizeof(out->pass), "12345678");
+    snprintf(out->note, sizeof(out->note), "%s", note ? note : "");
+    return 1;
+}
+
 bool wifi_source_has_fed(void) { return fed; }

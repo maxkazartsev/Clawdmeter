@@ -79,9 +79,24 @@ use the Claude account signed in there.
 
 ### Several networks
 
-`CLAWD_WIFI_SSID_2` and `_3` in `secrets.h` name two more networks, such as a
-phone's hotspot (2.4 GHz: "Maximize Compatibility" on an iPhone). The board
-tries them in turn, up to 15 s each. Networks with a sign-in page don't work.
+With Bluetooth off, the board offers to pick a network when it can't join a
+saved one: 45 s after boot, or 3 minutes after losing the last one. Holding
+the power button for 3 seconds and releasing it opens the same screen at any
+time, and closes it.
+
+1. Scan the QR code. The phone joins the board's own network
+   (`Clawdmeter-…`, a new password on every boot).
+2. Pick a network on the page that opens (else open `http://192.168.4.1`) and
+   type its password.
+
+The last three networks picked this way are kept in NVS and tried first. A
+network that isn't there yet is kept too, so a phone's own hotspot can be
+typed in first and turned on after (2.4 GHz: "Maximize Compatibility" on an
+iPhone). While nobody uses the page, the board looks for its saved networks
+every minute. Networks with a sign-in page of their own don't work.
+
+`secrets.h` can name two more networks (`CLAWD_WIFI_SSID_2` and `_3`). An
+empty network name in `CLAWD_WIFI_SSID` clears the picked ones as well.
 
 ### Without Bluetooth
 

@@ -3,9 +3,11 @@
 #include "../../wifi_source.h"
 #include "../../wifi_payload.h"
 #include <Arduino.h>
+#include <DNSServer.h>
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
+#include <WebServer.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
 #include <memory>
@@ -55,19 +57,22 @@
 #define TLS_TIMEOUT_S   10
 #define BODY_CAP        2048
 
-#define MAX_NETWORKS 3
+#define SEEDED_NETWORKS 3   // from secrets.h
+#define ADDED_NETWORKS  3   // picked on the setup page, newest first
+#define MAX_NETWORKS    (SEEDED_NETWORKS + ADDED_NETWORKS)
 struct WifiNetwork {
     char ssid[33];
     char pass[65];
 };
 struct WifiConfig {
-    WifiNetwork net[MAX_NETWORKS];   // the first `nets` are set
+    WifiNetwork seeded[SEEDED_NETWORKS], added[ADDED_NETWORKS];
+    WifiNetwork net[MAX_NETWORKS];   // both without gaps, `added` first: the order to try them in
     int  nets;
     char url[256];
     bool ble_off;
 };
-static WifiConfig cfg = {};   // written once by config_load(), before the task starts
-static volatile uint8_t net_now = 0;   // the network being joined or in use; set by the network task
+static WifiConfig cfg = {};   // config_load() fills it before the network task starts, then only that task uses the networks
+static int net_now = 0;       // the network being joined or in use; the network task's
 
 enum NetState : uint8_t { NET_OFF, NET_JOINING, NET_ONLINE };
 static const char* const NET_NAMES[] = { "off", "joining", "online" };
@@ -78,6 +83,9 @@ struct NetReport {
     NetState state;
     uint8_t  drop_reason;    // wifi_err_reason_t of the last failed join or drop, 0 = none
     char     ip[16];
+    char     ssid[33];       // the network being joined or in use
+    uint32_t setup_rev;      // wifi_source_setup()
+    WifiSetup setup;
     uint32_t polls_ok, polls_failed;
     uint32_t last_ok_ms;     // millis() of the last good poll
     uint32_t took_ms;        // the last poll's duration
@@ -90,6 +98,7 @@ static UsageData sample = {};         // the last good poll, under report_lock
 static bool      sample_new = false;  // not taken by the loop yet
 static portMUX_TYPE report_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint8_t drop_reason = 0;   // set by the Wi-Fi event task
+static volatile bool setup_toggled = false;   // wifi_source_setup_toggle()
 
 static NetReport report_get(void) {
     portENTER_CRITICAL(&report_lock);
@@ -119,6 +128,48 @@ static uint32_t fnv1a(uint32_t h, const char* s) {
     return h;
 }
 
+// The first network's keys are the ones boards seeded before there were several have.
+static const char* const SSID_KEYS[SEEDED_NETWORKS] = { "ssid", "ssid2", "ssid3" };
+static const char* const PASS_KEYS[SEEDED_NETWORKS] = { "pass", "pass2", "pass3" };
+static const char* const ADDED_SSID_KEYS[ADDED_NETWORKS] = { "a_ssid1", "a_ssid2", "a_ssid3" };
+static const char* const ADDED_PASS_KEYS[ADDED_NETWORKS] = { "a_pass1", "a_pass2", "a_pass3" };
+
+static WifiNetwork network_load(Preferences& prefs, const char* ssid_key, const char* pass_key) {
+    WifiNetwork n = {};
+    if (prefs.isKey(ssid_key)) prefs.getString(ssid_key, n.ssid, sizeof(n.ssid));
+    if (prefs.isKey(pass_key)) prefs.getString(pass_key, n.pass, sizeof(n.pass));
+    return n;
+}
+
+// cfg.net from the two lists; a picked network replaces one of the same name.
+static void networks_merge(void) {
+    cfg.nets = 0;
+    auto take = [](const WifiNetwork& n) {
+        if (!n.ssid[0]) return;
+        for (int i = 0; i < cfg.nets; i++)
+            if (strcmp(cfg.net[i].ssid, n.ssid) == 0) return;
+        cfg.net[cfg.nets++] = n;
+    };
+    for (const WifiNetwork& n : cfg.added) take(n);
+    for (const WifiNetwork& n : cfg.seeded) take(n);
+}
+
+// A network from the setup page, first from now on.
+static void network_add(const WifiNetwork& n) {
+    int at = 0;
+    while (at < ADDED_NETWORKS - 1 && strcmp(cfg.added[at].ssid, n.ssid) != 0) at++;
+    for (; at > 0; at--) cfg.added[at] = cfg.added[at - 1];
+    cfg.added[0] = n;
+    networks_merge();
+    Preferences prefs;
+    if (!prefs.begin(NVS_NAMESPACE, false)) return;
+    for (int i = 0; i < ADDED_NETWORKS; i++) {
+        prefs.putString(ADDED_SSID_KEYS[i], cfg.added[i].ssid);
+        prefs.putString(ADDED_PASS_KEYS[i], cfg.added[i].pass);
+    }
+    prefs.end();
+}
+
 // secrets.h seeds NVS when it differs from the one that seeded it last; NVS is
 // what the firmware reads. A secrets.h without a network clears it.
 static void config_load(void) {
@@ -130,18 +181,15 @@ static void config_load(void) {
         Serial.println("Wi-Fi: NVS unavailable");
         return;
     }
-    static const char* const SSIDS[MAX_NETWORKS]  = { CLAWD_WIFI_SSID, CLAWD_WIFI_SSID_2, CLAWD_WIFI_SSID_3 };
-    static const char* const PASSES[MAX_NETWORKS] = { CLAWD_WIFI_PASS, CLAWD_WIFI_PASS_2, CLAWD_WIFI_PASS_3 };
-    // The first network's keys are the ones boards seeded before there were several have.
-    static const char* const SSID_KEYS[MAX_NETWORKS] = { "ssid", "ssid2", "ssid3" };
-    static const char* const PASS_KEYS[MAX_NETWORKS] = { "pass", "pass2", "pass3" };
+    static const char* const SSIDS[SEEDED_NETWORKS]  = { CLAWD_WIFI_SSID, CLAWD_WIFI_SSID_2, CLAWD_WIFI_SSID_3 };
+    static const char* const PASSES[SEEDED_NETWORKS] = { CLAWD_WIFI_PASS, CLAWD_WIFI_PASS_2, CLAWD_WIFI_PASS_3 };
     if (CLAWD_WIFI_SSID[0]) {
         uint32_t seed = fnv1a(fnv1a(fnv1a(2166136261u, CLAWD_WIFI_SSID), CLAWD_WIFI_PASS), CLAWD_USAGE_URL);
         if (!CLAWD_BLUETOOTH) seed = fnv1a(seed, "ble_off");
-        for (int i = 1; i < MAX_NETWORKS; i++)
+        for (int i = 1; i < SEEDED_NETWORKS; i++)
             if (SSIDS[i][0]) seed = fnv1a(fnv1a(fnv1a(seed, SSID_KEYS[i]), SSIDS[i]), PASSES[i]);
         if (!prefs.isKey("seed") || prefs.getUInt("seed") != seed) {
-            for (int i = 0; i < MAX_NETWORKS; i++) {
+            for (int i = 0; i < SEEDED_NETWORKS; i++) {
                 prefs.putString(SSID_KEYS[i], SSIDS[i]);
                 prefs.putString(PASS_KEYS[i], PASSES[i]);
             }
@@ -154,12 +202,9 @@ static void config_load(void) {
         prefs.clear();
         Serial.println("Wi-Fi: secrets.h names no network, saved settings cleared");
     }
-    for (int i = 0; i < MAX_NETWORKS; i++) {
-        WifiNetwork n = {};
-        if (prefs.isKey(SSID_KEYS[i])) prefs.getString(SSID_KEYS[i], n.ssid, sizeof(n.ssid));
-        if (prefs.isKey(PASS_KEYS[i])) prefs.getString(PASS_KEYS[i], n.pass, sizeof(n.pass));
-        if (n.ssid[0]) cfg.net[cfg.nets++] = n;
-    }
+    for (int i = 0; i < SEEDED_NETWORKS; i++) cfg.seeded[i] = network_load(prefs, SSID_KEYS[i], PASS_KEYS[i]);
+    for (int i = 0; i < ADDED_NETWORKS; i++) cfg.added[i] = network_load(prefs, ADDED_SSID_KEYS[i], ADDED_PASS_KEYS[i]);
+    networks_merge();
     if (prefs.isKey("url"))  prefs.getString("url", cfg.url, sizeof(cfg.url));
     if (prefs.isKey("ble_off")) cfg.ble_off = prefs.getBool("ble_off");
     // getString() leaves a value that doesn't fit empty.
@@ -170,10 +215,20 @@ static void config_load(void) {
 
 // ---- Network task ----
 
-static void join(void) {
+static void begin(const WifiNetwork& n) {
     WiFi.disconnect();
-    const WifiNetwork& n = cfg.net[net_now];
+    drop_reason = 0;   // the last network's
     WiFi.begin(n.ssid, n.pass[0] ? n.pass : nullptr);
+}
+
+static void join(void) {
+    NetReport r = report_get();
+    r.state = NET_JOINING;
+    r.drop_reason = 0;
+    r.ip[0] = '\0';
+    strlcpy(r.ssid, cfg.net[net_now].ssid, sizeof(r.ssid));
+    report_set(r);
+    begin(cfg.net[net_now]);
 }
 
 // The body of a GET, NUL-terminated in `body`; false with r->err set.
@@ -286,12 +341,204 @@ static bool poll(char* body) {
     return ok;
 }
 
+// ---- Setup page ----
+
+#define SETUP_AFTER_MS       45000    // no saved network joined since boot: open it
+#define SETUP_AFTER_LOST_MS  180000   // ... since the last one dropped (a router restarting)
+#define SETUP_AGAIN_MS       30000    // ... after it closed without a pick
+#define SETUP_CLOSED_MS      600000   // ... after someone closed it
+#define SETUP_IDLE_MS        300000   // nobody joined it: close it and try the saved networks
+#define SETUP_LOOK_MS        60000    // how often it looks for a saved network meanwhile
+#define SETUP_TRY_MS         20000    // how long a picked network gets
+
+static void setup_show(const char* note) {
+    static char ap[sizeof(WifiSetup::ap)] = "", pass[sizeof(WifiSetup::pass)];
+    static uint32_t rev = 0;
+    if (!ap[0]) {
+        snprintf(ap, sizeof(ap), "Clawdmeter-%04X", (unsigned)(uint16_t)(ESP.getEfuseMac() >> 32));
+        snprintf(pass, sizeof(pass), "%08lu", (unsigned long)(esp_random() % 100000000UL));
+    }
+    NetReport r = report_get();
+    if (r.setup_rev && strcmp(r.setup.note, note) == 0) return;
+    strlcpy(r.setup.ap, ap, sizeof(r.setup.ap));
+    strlcpy(r.setup.pass, pass, sizeof(r.setup.pass));
+    strlcpy(r.setup.note, note, sizeof(r.setup.note));
+    r.setup_rev = ++rev;
+    r.state = NET_JOINING;
+    r.ip[0] = '\0';
+    report_set(r);
+}
+
+static void setup_hide(void) {
+    NetReport r = report_get();
+    r.setup_rev = 0;
+    report_set(r);
+}
+
+static String html_escaped(const String& s) {
+    String out;
+    for (const char c : s) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else out += c;
+    }
+    return out;
+}
+
+static const char PAGE_HEAD[] =
+    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<title>Clawdmeter</title><style>body{font:18px system-ui;max-width:24em;margin:2em auto;padding:0 1em}"
+    "label{display:block;margin:1em 0}select,input,button{font:inherit;width:100%;box-sizing:border-box;padding:.6em;"
+    "margin-top:.3em}</style>";
+
+// The page, with the networks of the last scan, strongest first.
+static String setup_page(int found) {
+    String page = PAGE_HEAD;
+    page += "<h2>Choose a Wi-Fi network</h2><form method=post action=/save><label>Network<select name=s>";
+    String names = "\n";
+    for (int i = 0; i < found; i++) {
+        const String ssid = WiFi.SSID(i);
+        if (!ssid.length() || names.indexOf("\n" + ssid + "\n") >= 0) continue;
+        names += ssid + "\n";
+        page += "<option value=\"" + html_escaped(ssid) + "\">" + html_escaped(ssid) + "</option>";
+    }
+    page += "<option value=''>Another one (name below)</option></select></label>"
+            "<label>Another network's name<input name=o maxlength=32 autocapitalize=off autocorrect=off></label>"
+            "<label>Password<input name=p maxlength=63 autocapitalize=off autocorrect=off></label>"
+            "<button>Connect</button></form><p>2.4 GHz networks only. For an iPhone's hotspot, type its name, "
+            "press Connect, then turn on Personal Hotspot with Maximize Compatibility.</p>";
+    return page;
+}
+
+enum SetupEnd { SETUP_PICKED, SETUP_CLOSED, SETUP_LEFT };
+
+// Serve the page until a network is picked, someone closes it, or (LEFT) a
+// saved network is back in range or nobody came. The board's own network
+// stays up during a scan, so a phone that is about to join isn't turned away.
+static SetupEnd setup_serve(bool by_hand, const char* note, WifiNetwork* picked) {
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect();
+    setup_show(note);
+    WiFi.mode(WIFI_AP_STA);
+    const String page = setup_page(WiFi.scanNetworks());
+    WiFi.scanDelete();
+    const NetReport r = report_get();
+    if (!WiFi.softAP(r.setup.ap, r.setup.pass)) return SETUP_LEFT;
+    const String home = "http://" + WiFi.softAPIP().toString() + "/";
+    DNSServer dns;
+    dns.start(53, "*", WiFi.softAPIP());   // every name leads here: phones then open the page by themselves
+    WebServer web(80);
+    bool done = false;
+    web.on("/", [&] { web.send(200, "text/html", page); });
+    web.on("/save", HTTP_POST, [&] {
+        const String ssid = web.arg("o").length() ? web.arg("o") : web.arg("s"), pass = web.arg("p");
+        const bool ok = ssid.length() && ssid.length() < sizeof(picked->ssid) &&
+                        (!pass.length() || (pass.length() >= 8 && pass.length() < sizeof(picked->pass) - 1));
+        String answer = PAGE_HEAD;
+        if (ok) {
+            strlcpy(picked->ssid, ssid.c_str(), sizeof(picked->ssid));
+            strlcpy(picked->pass, pass.c_str(), sizeof(picked->pass));
+            answer += "<h2>Connecting to " + html_escaped(ssid) + "</h2><p>See the Clawdmeter's screen.</p>";
+        } else {
+            answer += "<h2>That can't be right</h2><p>A network needs a name, and a password has 8 to 63 "
+                      "characters.</p><p><a href=/>Back</a></p>";
+        }
+        web.send(ok ? 200 : 400, "text/html", answer);
+        done = ok;
+    });
+    web.onNotFound([&] {
+        web.sendHeader("Location", home);
+        web.send(302, "text/plain", "");
+    });
+    web.begin();
+
+    SetupEnd end = SETUP_PICKED;
+    uint32_t idle_since = millis(), looked = millis();
+    while (!done) {
+        dns.processNextRequest();
+        web.handleClient();
+        if (setup_toggled) {
+            setup_toggled = false;
+            end = SETUP_CLOSED;
+            break;
+        }
+        if (WiFi.softAPgetStationNum()) {
+            idle_since = looked = millis();
+            setup_show("Now open 192.168.4.1");
+        } else {
+            setup_show(note);
+            if (millis() - idle_since >= SETUP_IDLE_MS) {
+                end = SETUP_LEFT;
+                break;
+            }
+            if (!by_hand && millis() - looked >= SETUP_LOOK_MS) {
+                bool near = false;
+                for (int i = WiFi.scanNetworks() - 1; i >= 0; i--)
+                    for (int k = 0; k < cfg.nets; k++) near |= WiFi.SSID(i) == cfg.net[k].ssid;
+                WiFi.scanDelete();
+                looked = millis();
+                if (near) {
+                    end = SETUP_LEFT;
+                    break;
+                }
+            }
+        }
+        delay(5);
+    }
+    if (done) delay(500);   // let the answer reach the phone
+    web.stop();
+    dns.stop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    return end;
+}
+
+// The whole setup; returns how long to wait for a network before the next one.
+static char note[sizeof(WifiSetup::note)] = "";   // what became of the last pick; cleared once online
+static uint32_t setup_run(bool by_hand) {
+    for (;;) {
+        WifiNetwork n = {};
+        const SetupEnd end = setup_serve(by_hand, note, &n);
+        if (end != SETUP_PICKED) {
+            setup_hide();
+            return end == SETUP_CLOSED ? SETUP_CLOSED_MS : SETUP_AGAIN_MS;
+        }
+        char trying[sizeof(note)];
+        snprintf(trying, sizeof(trying), "Joining %.32s", n.ssid);
+        setup_show(trying);
+        begin(n);
+        const uint32_t started = millis();
+        while (WiFi.status() != WL_CONNECTED && millis() - started < SETUP_TRY_MS) delay(100);
+        const uint8_t why = drop_reason;
+        const bool refused = WiFi.status() != WL_CONNECTED &&
+                             (why == WIFI_REASON_AUTH_FAIL || why == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                              why == WIFI_REASON_HANDSHAKE_TIMEOUT);
+        if (refused) {
+            snprintf(note, sizeof(note), "Wrong password? %.30s", n.ssid);
+            by_hand = true;
+            continue;
+        }
+        // Kept even when it isn't there: a phone can't be on this page and
+        // share its own network at the same time.
+        network_add(n);
+        net_now = 0;
+        note[0] = '\0';
+        if (WiFi.status() != WL_CONNECTED) snprintf(note, sizeof(note), "Not found: %.32s", n.ssid);
+        setup_hide();
+        return SETUP_AFTER_MS;
+    }
+}
+
 static void net_task(void*) {
     WiFi.persistent(false);   // the credentials live in NVS_NAMESPACE only
     WiFi.setHostname("clawdmeter");
     WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
         const uint8_t why = info.wifi_sta_disconnected.reason;
-        if (why != WIFI_REASON_ASSOC_LEAVE) drop_reason = why;   // that one is join() starting over
+        // Those two are us (or auto-reconnect) starting over, not why it failed.
+        if (why != WIFI_REASON_ASSOC_LEAVE && why != WIFI_REASON_STA_LEAVING) drop_reason = why;
     }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     WiFi.mode(WIFI_STA);
     // Modem sleep stays on (the default): the radio is shared with BLE, and
@@ -303,7 +550,20 @@ static void net_task(void*) {
     uint32_t join_started = millis();
     uint32_t last_poll = 0, poll_wait = 0;
     int failures = 0;
+    uint32_t offline_since = millis(), setup_after = SETUP_AFTER_MS;
     for (;;) {
+        if (setup_toggled || (wifi_source_only() && WiFi.status() != WL_CONNECTED &&
+                              millis() - offline_since >= setup_after)) {
+            const bool by_hand = setup_toggled;
+            setup_toggled = false;
+            setup_after = setup_run(by_hand);
+            if (WiFi.status() != WL_CONNECTED) join();
+            NetReport after = report_get();
+            after.state = NET_JOINING;   // even when it is joined already: the loop below reports that
+            strlcpy(after.ssid, cfg.net[net_now].ssid, sizeof(after.ssid));
+            report_set(after);
+            join_started = offline_since = millis();
+        }
         NetReport r = report_get();
         if (WiFi.status() == WL_CONNECTED) {
             if (r.state != NET_ONLINE) {
@@ -313,8 +573,11 @@ static void net_task(void*) {
                 strlcpy(r.ip, WiFi.localIP().toString().c_str(), sizeof(r.ip));
                 report_set(r);
                 poll_wait = 0;   // joined: poll now
+                setup_after = SETUP_AFTER_LOST_MS;
+                note[0] = '\0';
                 failures = 0;
             }
+            offline_since = millis();
             if (body && cfg.url[0] && millis() - last_poll >= poll_wait) {
                 failures = poll(body) ? 0 : failures + 1;
                 last_poll = millis();
@@ -335,7 +598,6 @@ static void net_task(void*) {
                                     : why == WIFI_REASON_NO_AP_FOUND ? JOIN_ABSENT_MS : JOIN_NEXT_MS;
             if (millis() - join_started >= patience) {
                 net_now = (net_now + 1) % cfg.nets;
-                drop_reason = 0;   // the last network's
                 join_started = millis();
                 join();
             }
@@ -345,6 +607,16 @@ static void net_task(void*) {
 }
 
 // ---- Loop side ----
+
+void wifi_source_setup_toggle(void) { setup_toggled = report_get().state != NET_OFF; }
+
+uint32_t wifi_source_setup(WifiSetup* out) {
+    portENTER_CRITICAL(&report_lock);
+    const uint32_t rev = report.setup_rev;
+    if (rev) *out = report.setup;
+    portEXIT_CRITICAL(&report_lock);
+    return rev;
+}
 
 bool wifi_source_only(void) {
     config_load();
@@ -360,6 +632,7 @@ void wifi_source_init(void) {
     print_heap("before Wi-Fi");
     NetReport r = {};
     r.state = NET_JOINING;
+    strlcpy(r.ssid, cfg.net[0].ssid, sizeof(r.ssid));
     report_set(r);
     // Core 0, with the radio stacks; the loop draws on core 1.
     if (xTaskCreatePinnedToCore(net_task, "wifi_src", TASK_STACK, nullptr, 1, nullptr, 0) != pdPASS) {
@@ -376,11 +649,11 @@ void wifi_source_tick(void) {
     static bool heap_reported = false;
     const NetReport r = report_get();
     if (r.state == NET_ONLINE && seen.state != NET_ONLINE) {
-        Serial.printf("Wi-Fi: online on \"%s\", %s, %d dBm\n", cfg.net[net_now].ssid, r.ip, (int)WiFi.RSSI());
+        Serial.printf("Wi-Fi: online on \"%s\", %s, %d dBm\n", r.ssid, r.ip, (int)WiFi.RSSI());
         if (!heap_reported) print_heap(wifi_source_only() ? "with Wi-Fi" : "with BLE + Wi-Fi");
         heap_reported = true;
     } else if (r.state == NET_JOINING && r.drop_reason && r.drop_reason != seen.drop_reason) {
-        Serial.printf("Wi-Fi: not connected to \"%s\" (%s), retrying\n", cfg.net[net_now].ssid,
+        Serial.printf("Wi-Fi: not connected to \"%s\" (%s), retrying\n", r.ssid,
                       WiFi.disconnectReasonName((wifi_err_reason_t)r.drop_reason));
     }
     if (r.polls_ok != seen.polls_ok) {
@@ -418,7 +691,7 @@ bool wifi_source_has_fed(void) {
 void wifi_source_print_status(void) {
     const NetReport r = report_get();
     char ssid[sizeof(WifiNetwork::ssid)];
-    strlcpy(ssid, cfg.net[net_now].ssid, sizeof(ssid));
+    strlcpy(ssid, r.ssid, sizeof(ssid));
     for (char* c = ssid; *c; c++)
         if (*c == '"' || *c == '\\' || (uint8_t)*c < 0x20) *c = '?';   // keep the JSON valid
     Serial.printf("{\"wifi\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"reason\":%u,"
