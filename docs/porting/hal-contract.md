@@ -88,6 +88,17 @@ nothing) is decided in its own `sound.cpp`, and shared code only calls the HAL.
 | `imu_hal_tick`               | Sample the accelerometer at a low rate (~10 Hz) and update the rotation state with hysteresis. |
 | `imu_hal_rotation_quadrant`  | Current rotation, 0..3 (quarter turns CW). The "auto" source behind `display_rotation_quadrant()`, which display and touch read instead. Boards without rotation always return 0. |
 | `imu_hal_fixed_quadrant`     | Optional. The quadrant showing the picture `n` quarter turns clockwise from upright, for a fixed `ro`. Default: `n`; override where quadrant 0 isn't upright or the quadrants count the other way (AMOLED 2.16 C6, LCD 1.54). |
+| `imu_hal_take_motion`        | Optional. True once after the board was moved (`motion_detect()` in `sleep_model.h`); wakes the sleep screen. Default: false. |
+
+## `rtc_hal.h` (optional)
+
+A battery-backed clock for the sleep screen (`docs/sleep-screen.md`). Weak
+defaults in `wall_clock.cpp` have no clock.
+
+| Function        | Responsibility |
+|-----------------|----------------|
+| `rtc_hal_read`  | Local time as seconds since 1970, or 0 when there is no clock or it lost the time. |
+| `rtc_hal_write` | Set the clock to that local time. |
 
 ## `board_info_hal.h` (optional)
 
@@ -113,6 +124,7 @@ function in your board folder only when it has something to report.
 | `perf`                    | prints the redraw cost (refreshes, time, pixels sent, longest gap) of the last face rise, settle, drop and performance. |
 | `info`                    | one JSON line: `{"env":"waveshare_amoled_18","ver":"v1.9.0","rev":"co5300_cst816","link":"ble"}`. `env` comes from `-DCLAWD_ENV` (set per env in `platformio.ini` from `${this.__env__}`), `ver` from `-DCLAWD_VERSION` (defaults to `dev`; CI sets `PLATFORMIO_BUILD_FLAGS='-DCLAWD_VERSION=\"vX.Y.Z\"'`), `rev` from `board_hal_rev()`. |
 | `clawd <beat>`            | starts a Clawd beat now, for `screenshot` QA without waiting for the situation: `show`, `screensaver`, `attention`, `joy`, `lurk` (a lurk trip, PSRAM boards), `peek [x]` (curious face), `home` (return home). Replies `{"clawd":"show","ok":true}`. See `docs/clawd-director.md`. |
+| `sleep_screen [seconds]`  | the sleep screen's state, after changing its quiet time when seconds are given (0 = never, until restart). See `docs/sleep-screen.md`. |
 
 ## Layout and visual checks
 

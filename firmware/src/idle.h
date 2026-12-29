@@ -33,6 +33,17 @@ bool idle_consume_wake_press(void);
 // sleeves, etc.). Callers use this to silently drop touch events while the
 // panel is dark.
 bool idle_is_asleep(void);
+// The sleep screen's side of the panel (sleep_screen.h), which fades through
+// black between it and the meters.
+// How long since anyone touched, pressed or moved the board, or a prompt or an
+// alert came. Unlike the idle timeout it counts motion, and runs on USB too.
+uint32_t idle_undisturbed_ms(void);
+const char* idle_disturbed_by(void);   // the last of them, for the log: "input", "motion" or "event"
+void idle_set_blank(bool on);     // fade to black and stay there
+bool idle_is_dark(void);          // fully dark, the fade included
+// The sleep screen is up: awake is SLEEP_SCREEN_BRIGHTNESS at most, and a touch
+// or press is consumed as a wake-up. Off fades in to the usual level.
+void idle_set_resting(bool on);
 // The level idle last gave the panel (the awake level, or a step of a fade).
 // A rotation's blank-and-ramp (rotation_transition.h) returns to this, so it
 // never overrides idle.

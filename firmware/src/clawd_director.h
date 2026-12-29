@@ -68,6 +68,11 @@ void director_set_attn_anim(int seconds);
 // SIM_TRACE=1 for walkthrough timings). Beat changes always print.
 void director_set_trace(bool on);
 
+// The sleep screen wants the panel (sleep_screen.h). On: he ends what he is
+// doing and goes to his seat; true once he is there, and nothing new starts
+// until it is off again. An alert comes first: false while one is up.
+bool director_sleep(bool on);
+
 DirectorRoom director_room(void);
 const char*  director_beat_name(void);
 

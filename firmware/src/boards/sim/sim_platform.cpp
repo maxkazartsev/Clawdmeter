@@ -131,6 +131,7 @@ void sim_pump(void) {
             else if (strcmp(c, "prompt") == 0)   sim_inject_event('p');
             else if (strcmp(c, "stop") == 0)     sim_inject_event('s');
             else if (strcmp(c, "alert") == 0)    sim_inject_alert_toggle();
+            else if (strcmp(c, "motion") == 0)   sim_inject_motion();
             else if (strcmp(c, "link") == 0)     sim_playback_toggle_link();
             else                                 Serial.feed(c);
             cmds = semi ? semi + 1 : NULL;

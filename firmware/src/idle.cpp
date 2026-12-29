@@ -3,7 +3,10 @@
 #include "idle_cfg.h"
 #include "ota_ui.h"
 #include "hal/display_hal.h"
+#include "hal/imu_hal.h"
 #include "hal/power_hal.h"
+
+__attribute__((weak)) bool imu_hal_take_motion(void) { return false; }
 
 enum IdleState {
     STATE_AWAKE,
@@ -15,11 +18,16 @@ enum IdleState {
 static IdleState state = STATE_AWAKE;
 static uint32_t last_activity_ms = 0;   // any sign of you (idle_note_activity included)
 static uint32_t last_input_ms    = 0;   // a touch or a press on the device itself
+static uint32_t last_stir_ms     = 0;   // either of them, or the board moved
+static const char* stirred_by    = "event";
 static uint32_t fade_started_ms  = 0;
 static uint32_t fade_last_step_ms = 0;
 static uint8_t  fade_from = DISPLAY_DEFAULT_BRIGHTNESS;
 static uint8_t  fade_to   = 0;
 static uint8_t  awake_brightness = DISPLAY_DEFAULT_BRIGHTNESS;  // user-set "full" level (brightness.cpp)
+
+static bool     blank = false;     // idle_set_blank()
+static bool     resting = false;   // idle_set_resting()
 
 // Display sleep (display_sleep.h).
 #define DAY_MS (QUIET_DAY_MIN * 60UL * 1000UL)
@@ -38,8 +46,12 @@ static void apply_brightness(uint8_t b) {
 
 uint8_t idle_panel_brightness(void) { return panel_level; }
 
+static uint8_t awake_level(void) {
+    return resting && awake_brightness > SLEEP_SCREEN_BRIGHTNESS ? SLEEP_SCREEN_BRIGHTNESS : awake_brightness;
+}
+
 static void begin_fade(uint8_t to, uint32_t now) {
-    fade_from = (to == 0) ? awake_brightness : 0;
+    fade_from = (to == 0) ? awake_level() : 0;
     fade_to   = to;
     fade_started_ms = now;
     fade_last_step_ms = now;
@@ -47,7 +59,7 @@ static void begin_fade(uint8_t to, uint32_t now) {
 
 void idle_init(void) {
     state = STATE_AWAKE;
-    last_activity_ms = last_input_ms = computer_gone_since_ms = millis();
+    last_activity_ms = last_input_ms = last_stir_ms = computer_gone_since_ms = millis();
     apply_brightness(awake_brightness);
 }
 
@@ -74,21 +86,24 @@ void idle_set_awake_brightness(uint8_t level) {
     awake_brightness = level;
     // Apply now if fully awake so a button press is visible immediately;
     // during fades/sleep the next fade-in picks it up.
-    if (state == STATE_AWAKE) apply_brightness(level);
+    if (state == STATE_AWAKE) apply_brightness(awake_level());
 }
 
 void idle_note_activity(void) {
-    last_activity_ms = millis();   // idle_tick wakes the panel if this ends its sleep
+    stirred_by = "event";
+    last_activity_ms = last_stir_ms = millis();   // idle_tick wakes the panel if this ends its sleep
 }
 
 bool idle_consume_wake_press(void) {
     const uint32_t now = millis();
-    last_activity_ms = last_input_ms = now;
+    last_activity_ms = last_input_ms = last_stir_ms = now;
+    stirred_by = "input";
     if (state == STATE_ASLEEP || state == STATE_FADING_OUT) {
-        begin_fade(awake_brightness, now);
+        begin_fade(awake_level(), now);
         state = STATE_FADING_IN;
         return true;
     }
+    if (resting) return true;   // the sleep screen: sleep_screen_tick takes it down
     // Mid-wake: still swallow this press; the user shouldn't get a
     // half-wake half-action surprise.
     return state == STATE_FADING_IN;
@@ -98,8 +113,28 @@ bool idle_is_asleep(void) {
     return state == STATE_ASLEEP || state == STATE_FADING_OUT;
 }
 
+uint32_t idle_undisturbed_ms(void) { return millis() - last_stir_ms; }
+const char* idle_disturbed_by(void) { return stirred_by; }
+void idle_set_blank(bool on) { blank = on; }
+bool idle_is_dark(void) { return state == STATE_ASLEEP; }
+
+void idle_set_resting(bool on) {
+    if (on == resting) return;
+    resting = on;
+    if (state != STATE_AWAKE && state != STATE_FADING_IN) return;   // the next fade-in takes the new level
+    apply_brightness(0);
+    begin_fade(awake_level(), millis());
+    state = STATE_FADING_IN;
+}
+
 void idle_tick(void) {
     uint32_t now = millis();
+    // Motion only holds off or ends the sleep screen: it mustn't light a panel
+    // the idle timeout darkened, or keep one lit in a bag.
+    if (imu_hal_take_motion()) {
+        last_stir_ms = now;
+        stirred_by = "motion";
+    }
 
     // While on USB power (if configured) the idle timeout doesn't run: USB-in
     // counts as continuous activity, so unplugging starts it afresh.
@@ -120,13 +155,13 @@ void idle_tick(void) {
         now - computer_gone_since_ms,
         ota_ui_visible(),
     };
-    const bool want_dark = display_sleep_wanted(&in);
+    const bool want_dark = display_sleep_wanted(&in) || blank;
 
     if (want_dark && state == STATE_AWAKE) {
         begin_fade(0, now);
         state = STATE_FADING_OUT;
     } else if (!want_dark && idle_is_asleep()) {
-        begin_fade(awake_brightness, now);
+        begin_fade(awake_level(), now);
         state = STATE_FADING_IN;
     }
 

@@ -54,3 +54,6 @@ bool sim_wifi_push(const char* json);   // wifi_sim.cpp: the Wi-Fi source's next
 // The panel as last flushed (display.cpp): RGB565, brightness 0..255, and a
 // counter that moves whenever pixels or brightness change.
 const uint16_t* sim_display_pixels(uint8_t* brightness, uint32_t* version);
+
+// The board is moved (imu.cpp).
+void sim_inject_motion(void);
