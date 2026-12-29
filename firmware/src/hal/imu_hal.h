@@ -9,6 +9,9 @@
 void    imu_hal_init(void);
 void    imu_hal_tick(void);
 uint8_t imu_hal_rotation_quadrant(void);
+// Whether the board was moved since the last call (sleep_model.h has the rule).
+// Optional: the default (idle.cpp) says no.
+bool    imu_hal_take_motion(void);
 // The quadrant that shows the picture `turns_cw` (0..3) quarter turns
 // clockwise from upright: how a fixed `ro` becomes this board's quadrant.
 // Optional: the default (clawd_prefs.cpp) returns `turns_cw`, for boards

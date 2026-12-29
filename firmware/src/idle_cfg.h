@@ -8,6 +8,15 @@
 #define IDLE_FADE_IN_MS             180      // wake fade-in (snappier)
 #define IDLE_FADE_STEP_MS           20       // tick interval per fade step
 
+// The sleep screen (sleep_screen.h): how long without a touch, a button, motion,
+// a prompt or an alert, whatever the power source, and how bright it is at most
+// (0..255; the lowest level the brightness button sets is 64).
+#ifndef SLEEP_SCREEN_AFTER_MS
+#define SLEEP_SCREEN_AFTER_MS       (5UL * 60UL * 1000UL)   // 0 = never
+#endif
+#define SLEEP_SCREEN_BRIGHTNESS     48
+#define PRESS_LENGTH_MS             1500UL   // longer than a short press of a button that reports on release
+
 #define DISPLAY_DEFAULT_BRIGHTNESS  200      // active-screen brightness
 
 // When false, the device never enters sleep while USB power is present (also

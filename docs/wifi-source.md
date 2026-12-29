@@ -26,6 +26,9 @@ The ESP32-S3 joins 2.4 GHz networks only.
 certificate fails. `http://` works too, and sends everything unencrypted.
 Redirects aren't followed.
 
+`CLAWD_TIMEZONE` is optional: with it the board sets its clock from the network
+(`pool.ntp.org`, `time.google.com`) for the [sleep screen](sleep-screen.md).
+
 ### A server on your Mac
 
 `tools/usage_server/usage_server.py` serves this Mac's Claude Code usage. It

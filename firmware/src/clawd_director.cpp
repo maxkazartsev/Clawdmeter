@@ -57,6 +57,7 @@ static const char* react_anim = NULL;
 static uint8_t     react_times = 0;
 static uint32_t    react_at = 0;
 static bool        trace = false;
+static bool        held = false;               // director_sleep: stay home
 
 // Situation
 static ShowGate    show_gate;
@@ -83,7 +84,7 @@ static void go(Beat b) {
     beat = b;
     step = 0;
     wait_until = now_ms();
-    mascot_autonomy(b == B_HOME && !minimal && clawd_tuning().idle_acts);
+    mascot_autonomy(b == B_HOME && !minimal && !held && clawd_tuning().idle_acts);
 }
 
 void director_set_trace(bool on) { trace = on; }
@@ -293,7 +294,7 @@ static void apply_tuning(void) {
     if (!t.screensaver) resume_screensaver = false;
     if ((beat == B_SHOW && !t.shows) || (beat == B_SCREENSAVER && !t.screensaver) || (beat == B_PEEK && !t.peek))
         to_meters(false);
-    mascot_autonomy(beat == B_HOME && !minimal && t.idle_acts);
+    mascot_autonomy(beat == B_HOME && !minimal && !held && t.idle_acts);
 }
 
 void director_set_liveliness(int level) {
@@ -384,7 +385,7 @@ static void reset_actors(bool on) {
     // dismissing tap keep working across the switch.
     beat = attention_on ? B_ATTENTION : B_HOME;
     step = 0;
-    mascot_autonomy(!on && !attention_on && clawd_tuning().idle_acts);
+    mascot_autonomy(!on && !attention_on && !held && clawd_tuning().idle_acts);
     if (attention_on && attn_anim_running(now_ms())) mascot_attention(true);
 }
 
@@ -681,7 +682,7 @@ static void run_corner(uint32_t now) {
 }
 
 static void run_home(uint32_t now) {
-    if (minimal) return;
+    if (minimal || held) return;
     if (idle_is_asleep()) return;                 // nobody's looking
     if (joy_pending) {
         if ((uint32_t)(now - joy_at) > clawd_tuning().joy_pending_ms) joy_pending = false;
@@ -692,6 +693,26 @@ static void run_home(uint32_t now) {
     if (screensaver_ready(&q, &clawd_tuning())) { go(B_SCREENSAVER); return; }
     if (live && signals_hooks_seen() && show_gate_ready(&show_gate, now, &clawd_tuning()))
         go(B_SHOW);
+}
+
+bool director_sleep(bool on) {
+    if (!on) {
+        if (!held) return false;
+        held = false;
+        engage();             // the screensaver's quiet time starts over
+        mascot_autonomy(beat == B_HOME && !minimal && clawd_tuning().idle_acts);
+        return false;
+    }
+    if (attention_on) return false;
+    if (!held) {
+        held = true;
+        mascot_autonomy(false);   // no lurk trips behind the sleep screen...
+        if (beat == B_HOME && mascot_out()) mascot_hurry_home();   // ...and one under way ends
+    }
+    resume_screensaver = false;
+    if (beat == B_HOME) return !mascot_out();
+    to_meters(false);         // no-op on the way there already
+    return false;
 }
 
 void director_tick(void) {
@@ -726,6 +747,7 @@ bool director_debug(const char* name) {
     }
     if (strcmp(name, "attention") == 0)   { director_alert("Clawdmeter test alert"); return true; }
     if (minimal) return true;             // nothing else exists in minimal mode
+    if (held) return false;               // the sleep screen is up
     if (strcmp(name, "joy") == 0) {
         joy_pending = true;
         joy_at = now_ms();

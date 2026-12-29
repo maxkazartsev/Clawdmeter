@@ -218,6 +218,12 @@ counted from when it starts to rise; `peek_hold`):
 - The 30-minute idle fade still applies (in practice the face is long gone
   by then), and a waking tap only wakes the panel.
 
+**The sleep screen** (`docs/sleep-screen.md`) covers the meters on boards that
+have it. `director_sleep(true)` first brings him home from whatever he is doing,
+then holds new beats, idle acts and lurk trips until the meters are back; the
+screensaver's quiet time then starts over, so a Screensaver setting longer than
+the sleep screen's 5 minutes doesn't come up on those boards. An alert comes before it and ends it.
+
 Unchanged: a tap during attention dismisses it, and a tap during a
 performance or on the screensaver face still means "show me the meters". In minimal mode the tap
 does nothing (he stays on the still frame), and with Face on tap off (below)

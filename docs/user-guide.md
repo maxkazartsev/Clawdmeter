@@ -433,6 +433,8 @@ Tap the meters to bring Clawd's face up to the glass; tap again to send him
 back. **Face on tap** on the Device page turns that off, and **Screensaver**
 sets how long the device sits quiet before his face comes up on its own
 (Off, 2, 5, 10 or 30 minutes). A tap that wakes a sleeping panel only wakes it.
+On the AMOLED-2.16 (S3), Clawd falls asleep under a clock after 5 minutes
+without a touch or motion ([Sleep screen](sleep-screen.md)).
 
 On battery the panel goes dark after 30 minutes with no sign of you; plugged
 in it stays lit. **Display sleep** on the Device page can darken it plugged in

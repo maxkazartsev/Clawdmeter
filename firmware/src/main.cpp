@@ -25,6 +25,8 @@
 #include "pair_hold.h"
 #include "ota.h"
 #include "ota_ui.h"
+#include "sleep_screen.h"
+#include "wall_clock.h"
 #include "display_geometry.h"
 
 #include "hal/board_caps.h"
@@ -310,6 +312,15 @@ static void check_serial_cmd() {
                 theme_format_hex(p, hex);
                 Serial.printf("{\"theme\":\"%s\"}\n", hex);
             }
+            else if (strcmp(cmd_buf, "sleep_screen") == 0 || strncmp(cmd_buf, "sleep_screen ", 13) == 0) {
+                // QA: `sleep_screen [seconds]`, how long undisturbed until it
+                // comes up (0 = never; until restart).
+                if (cmd_buf[12] == ' ') sleep_screen_set_after(strtoul(cmd_buf + 13, nullptr, 10) * 1000UL);
+                Serial.printf("{\"sleep_screen\":%s,\"after_s\":%lu,\"undisturbed_s\":%lu,\"clock\":%ld,"
+                              "\"brightness\":%u}\n", sleep_screen_visible() ? "true" : "false",
+                              (unsigned long)(sleep_screen_after() / 1000), (unsigned long)(idle_undisturbed_ms() / 1000),
+                              wall_clock_now(), (unsigned)idle_panel_brightness());
+            }
             else if (strncmp(cmd_buf, "ota_ui ", 7) == 0) {
                 // QA: `ota_ui <0-100>` shows the firmware-update screen at that
                 // percentage, `ota_ui off` hides it (only while no update runs).
@@ -342,6 +353,7 @@ static void check_serial_cmd() {
 // rebuild everything laid out from the size, in place. BLE, the data and the
 // settings are untouched.
 static void relayout(void) {
+    sleep_screen_close();   // the meters are rebuilt on the active screen
     ui_relayout();          // meters, corner mascot, performer
     director_relayout();    // face, and every beat back to rest
     ota_ui_relayout();      // the update overlay, if built
@@ -375,6 +387,7 @@ void setup() {
 
     power_hal_init();
     imu_hal_init();
+    wall_clock_init();
     sound_hal_init();
     touch_hal_init();
 
@@ -427,6 +440,7 @@ void setup() {
     ui_update_ble_status(ble_get_state(), ble_get_device_name(), ble_get_mac_address());
     ui_update_battery(power_hal_battery_pct(), power_hal_is_charging(), power_hal_is_vbus_in());
     director_init();    // rooms + beats; boots on the meters (home)
+    sleep_screen_init();
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
     display_geometry_attach(disp, relayout);   // from here a turn resizes live
 
@@ -466,6 +480,7 @@ static void pair_tick(void) {
         pair_state = PAIR_PENDING;
         pair_long_seen_ms = millis();
         (void)power_hal_pwr_released();  // drain any stale release edge
+        (void)idle_consume_wake_press(); // light the screen: the rest of the hold does something
         Serial.println("PWR long-press: hold to ~3s then release to pair");
         return;
     }
@@ -629,6 +644,7 @@ static void on_usage(void) {
         Serial.println("attention — chime");
         sound_hal_chime();
     }
+    wall_clock_from_app(usage.clock_epoch > 0 ? usage.clock_epoch : usage.reset_epoch, usage.clock_fmt);
     if (usage.pace_marker >= 0) pace_marker_set(usage.pace_marker != 0);
     if (usage.reset_time >= 0)  reset_time_set((ResetTimeMode)usage.reset_time);
     if (usage.screensaver >= 0) screensaver_set(usage.screensaver);
@@ -664,6 +680,8 @@ static void on_usage(void) {
 
 void loop() {
     idle_tick();
+    wall_clock_tick();
+    sleep_screen_tick();
     ota_ui_tick();   // before drawing: back over anything raised since (the screensaver face)
     lv_timer_handler();
     ui_tick_anim();
@@ -744,7 +762,7 @@ void loop() {
         }
 
         if (power_hal_pwr_pressed()) {
-            if (!idle_consume_wake_press() && !ota_button_press() && !ota_ui_visible()) {
+            if (!idle_consume_wake_release() && !ota_button_press() && !ota_ui_visible()) {
                 // Counts as you being here. On a touchless board whose only
                 // button this is, it dismisses an active alert first; else it
                 // runs its action, once (the press registers on release).
@@ -812,7 +830,8 @@ void loop() {
         WifiSetup setup;
         const uint32_t rev = wifi_source_setup(&setup);
         if (rev != shown) {
-            if (!shown && setup.wake) idle_note_activity();
+            // A change while it is open comes from a phone using it.
+            if (shown ? rev != 0 : setup.wake) idle_note_activity();
             shown = rev;
             ui_set_wifi_setup(rev ? &setup : nullptr);
             if (rev) Serial.printf("Wi-Fi setup: join \"%s\", then http://192.168.4.1 %s\n", setup.ap, setup.note);
