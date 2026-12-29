@@ -10,3 +10,4 @@
 #define CLAWD_WIFI_SSID  ""
 #define CLAWD_WIFI_PASS  ""   // "" for an open network
 #define CLAWD_USAGE_URL  ""   // http:// or https://, see docs/wifi-source.md
+#define CLAWD_BLUETOOTH  1    // 0: Wi-Fi only, Bluetooth never starts

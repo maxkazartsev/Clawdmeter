@@ -4,6 +4,7 @@
 #include "../../wifi_payload.h"
 #include "../../wifi_source.h"
 #include <Arduino.h>
+#include <stdlib.h>
 
 static UsageData sample = {};
 static uint32_t sample_ms = 0;
@@ -22,6 +23,11 @@ bool wifi_source_take(UsageData* out, uint32_t max_age_ms) {
     if (millis() - sample_ms >= max_age_ms) return false;
     *out = sample;
     return true;
+}
+
+bool wifi_source_only(void) {
+    static const bool only = getenv("SIM_WIFI_ONLY") != nullptr;
+    return only;
 }
 
 bool wifi_source_has_fed(void) { return fed; }

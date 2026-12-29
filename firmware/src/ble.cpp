@@ -644,6 +644,7 @@ const char* ble_get_mac_address(void) {
 }
 
 void ble_clear_bonds(void) {
+    if (!server) return;   // ble_init() never ran (wifi_source_only)
     // Delete bonds one at a time (always index 0: each delete shifts the list)
     // and report failures: deleteAllBonds() bails silently on the first error,
     // leaving a stale bond in NVS that breaks re-pairing.
@@ -672,11 +673,14 @@ void ble_clear_bonds(void) {
 }
 
 void ble_print_status(void) {
+    if (!server) {
+        Serial.println("BLE status: off");
+        return;
+    }
     static const char* names[] = {"INIT", "ADVERTISING", "CONNECTED", "DISCONNECTED"};
     Serial.printf("BLE status: state=%s adv=%d bonds=%d owner=%s\n",
         names[state], NimBLEDevice::getAdvertising()->isAdvertising() ? 1 : 0,
         NimBLEDevice::getNumBonds(), owner_set ? owner_addr : "none");
-    if (!server) return;
     for (uint8_t i = 0; i < server->getConnectedCount(); i++) {
         NimBLEConnInfo ci = server->getPeerInfo(i);
         Serial.printf("BLE status: peer=%s id=%s enc=%d bonded=%d\n",

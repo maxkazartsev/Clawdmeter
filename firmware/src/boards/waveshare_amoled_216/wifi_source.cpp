@@ -25,6 +25,9 @@
 #ifndef CLAWD_USAGE_URL
 #define CLAWD_USAGE_URL ""
 #endif
+#ifndef CLAWD_BLUETOOTH
+#define CLAWD_BLUETOOTH 1
+#endif
 
 #define NVS_NAMESPACE   "wifi_src"
 #define JOIN_RETRY_MS   30000   // not joined after this long: start over
@@ -42,8 +45,9 @@ struct WifiConfig {
     char ssid[33];
     char pass[65];
     char url[256];
+    bool ble_off;
 };
-static WifiConfig cfg = {};   // written once in init, before the task starts
+static WifiConfig cfg = {};   // written once by config_load(), before the task starts
 
 enum NetState : uint8_t { NET_OFF, NET_JOINING, NET_ONLINE };
 static const char* const NET_NAMES[] = { "off", "joining", "online" };
@@ -98,17 +102,22 @@ static uint32_t fnv1a(uint32_t h, const char* s) {
 // secrets.h seeds NVS when it differs from the one that seeded it last; NVS is
 // what the firmware reads. A secrets.h without a network clears it.
 static void config_load(void) {
+    static bool loaded = false;
+    if (loaded) return;
+    loaded = true;
     Preferences prefs;
     if (!prefs.begin(NVS_NAMESPACE, false)) {
         Serial.println("Wi-Fi: NVS unavailable");
         return;
     }
     if (CLAWD_WIFI_SSID[0]) {
-        const uint32_t seed = fnv1a(fnv1a(fnv1a(2166136261u, CLAWD_WIFI_SSID), CLAWD_WIFI_PASS), CLAWD_USAGE_URL);
+        uint32_t seed = fnv1a(fnv1a(fnv1a(2166136261u, CLAWD_WIFI_SSID), CLAWD_WIFI_PASS), CLAWD_USAGE_URL);
+        if (!CLAWD_BLUETOOTH) seed = fnv1a(seed, "ble_off");
         if (!prefs.isKey("seed") || prefs.getUInt("seed") != seed) {
             prefs.putString("ssid", CLAWD_WIFI_SSID);
             prefs.putString("pass", CLAWD_WIFI_PASS);
             prefs.putString("url", CLAWD_USAGE_URL);
+            prefs.putBool("ble_off", !CLAWD_BLUETOOTH);
             prefs.putUInt("seed", seed);
             Serial.println("Wi-Fi: settings from secrets.h saved to NVS");
         }
@@ -119,6 +128,7 @@ static void config_load(void) {
     if (prefs.isKey("ssid")) prefs.getString("ssid", cfg.ssid, sizeof(cfg.ssid));
     if (prefs.isKey("pass")) prefs.getString("pass", cfg.pass, sizeof(cfg.pass));
     if (prefs.isKey("url"))  prefs.getString("url", cfg.url, sizeof(cfg.url));
+    if (prefs.isKey("ble_off")) cfg.ble_off = prefs.getBool("ble_off");
     // getString() leaves a value that doesn't fit empty.
     if (!cfg.url[0] && prefs.isKey("url") && prefs.getString("url").length() >= sizeof(cfg.url))
         Serial.printf("Wi-Fi: the URL is longer than %u characters\n", (unsigned)sizeof(cfg.url) - 1);
@@ -298,6 +308,11 @@ static void net_task(void*) {
 
 // ---- Loop side ----
 
+bool wifi_source_only(void) {
+    config_load();
+    return cfg.ble_off && cfg.ssid[0] && cfg.url[0];   // never without any source
+}
+
 void wifi_source_init(void) {
     config_load();
     if (!cfg.ssid[0]) {
@@ -310,7 +325,7 @@ void wifi_source_init(void) {
     report_set(r);
     // Core 0, with the radio stacks; the loop draws on core 1.
     if (xTaskCreatePinnedToCore(net_task, "wifi_src", TASK_STACK, nullptr, 1, nullptr, 0) != pdPASS) {
-        Serial.println("Wi-Fi: no memory for its task, BLE only");
+        Serial.println("Wi-Fi: no memory for its task");
         report_set(NetReport{});
         return;
     }
@@ -324,7 +339,7 @@ void wifi_source_tick(void) {
     const NetReport r = report_get();
     if (r.state == NET_ONLINE && seen.state != NET_ONLINE) {
         Serial.printf("Wi-Fi: online, %s, %d dBm\n", r.ip, (int)WiFi.RSSI());
-        if (!heap_reported) print_heap("with BLE + Wi-Fi");
+        if (!heap_reported) print_heap(wifi_source_only() ? "with Wi-Fi" : "with BLE + Wi-Fi");
         heap_reported = true;
     } else if (r.state == NET_JOINING && r.drop_reason && r.drop_reason != seen.drop_reason) {
         Serial.printf("Wi-Fi: not connected (%s), retrying\n",

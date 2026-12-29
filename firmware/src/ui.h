@@ -34,6 +34,7 @@ enum PairHint {
     PAIR_HINT_NORMAL,    // how to pair on this board
     PAIR_HINT_HOLDING,   // a touch hold toward clearing the pairing is running
     PAIR_HINT_CLEARED,   // bonds were just cleared: ready to pair (reverts by itself)
+    PAIR_HINT_WIFI_ONLY, // Bluetooth is off: no pairing, waiting for the usage server
 };
 void ui_set_pair_hint(PairHint hint);
 

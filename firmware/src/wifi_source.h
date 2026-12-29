@@ -11,6 +11,9 @@
 // The network runs on its own task: joining and requests block for seconds,
 // and the loop has to keep drawing. Everything here is called from the loop.
 
+// setup(), before the radios: secrets.h turned Bluetooth off (CLAWD_BLUETOOTH 0)
+// and there is a network and a URL to use instead. Constant after that.
+bool wifi_source_only(void);
 void wifi_source_init(void);          // setup(), after ble_init(); does nothing without saved credentials
 void wifi_source_tick(void);          // loop(): logs what the network task reports
 // loop(): a sample not taken yet and fetched less than `max_age_ms` ago, the age

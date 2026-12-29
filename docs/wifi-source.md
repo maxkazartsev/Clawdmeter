@@ -26,6 +26,17 @@ The ESP32-S3 joins 2.4 GHz networks only.
 certificate fails. `http://` works too, and sends everything unencrypted.
 Redirects aren't followed.
 
+### Without Bluetooth
+
+`#define CLAWD_BLUETOOTH 0` in `secrets.h` leaves Bluetooth off: the board
+never advertises, and the server is its only source. Everything the desktop
+app does over Bluetooth is gone with it: settings from the app, alerts and
+Clawd's reactions to hook events, the clock, the button shortcuts, firmware
+updates over Bluetooth. The setting is saved to NVS with the network. It is
+ignored while the network name or the URL is empty, so the board always has a
+source. Set it back to 1 and flash over USB to get Bluetooth back; the pairing
+is kept.
+
 ## The reply
 
 `200` with one JSON object, under 2 KB:
@@ -64,7 +75,7 @@ and error, seconds since the last good reply (`age_s`), and free memory.
 On an AMOLED-2.16 about 75 KB of internal RAM stays free with both radios up.
 That needs LVGL's 64 KB heap in PSRAM (`LV_MEM_POOL_ALLOC` in the board's
 env): with it in internal RAM 15 KB is left, and as little as 3 KB while
-joining.
+joining. With Bluetooth off, about 143 KB stays free.
 
 ## Code
 

@@ -23,7 +23,7 @@ static SimState states[MAX_STATES];
 static int      n_states = 0;
 static int      cur = 0;
 static bool     playing = true;
-static bool     connected = true;
+static bool     connected = getenv("SIM_WIFI_ONLY") == nullptr;   // wifi_sim.cpp: Bluetooth off
 static bool     pending = false;      // a state is queued for main's next poll
 static uint32_t delivered_ms = 0;
 

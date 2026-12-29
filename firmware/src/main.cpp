@@ -133,6 +133,10 @@ static bool parse_json(const char* json, UsageData* out) {
 // touch hold on boards without PWR, and the `unpair` serial command all end
 // here.
 static void clear_pairing(const char* why) {
+    if (wifi_source_only()) {
+        Serial.println("Pair: Bluetooth is off (CLAWD_BLUETOOTH in secrets.h)");
+        return;
+    }
     Serial.printf("Pair: clearing bonds (%s), advertising\n", why);
     ble_clear_bonds();
     ui_set_pair_hint(PAIR_HINT_CLEARED);
@@ -406,19 +410,25 @@ void setup() {
     lv_indev_set_read_cb(indev, my_touch_cb);
 
     ota_init();         // before ble_init: the INFO characteristic reports the update slot
-    ble_init();
+    if (wifi_source_only()) {
+        Serial.println("BLE: off, usage comes over Wi-Fi only");
+        idle_set_computer_linked(true);   // no link to lose: display sleep mustn't wait for one
+    } else {
+        ble_init();
+    }
     wifi_source_init();   // after ble_init, so its heap report counts both
     input_hal_init();
 
     theme_prefs_load();  // the saved palette, so the meters are built in it
     ui_init();
+    if (wifi_source_only()) ui_set_pair_hint(PAIR_HINT_WIFI_ONLY);
     ui_update_ble_status(ble_get_state(), ble_get_device_name(), ble_get_mac_address());
     ui_update_battery(power_hal_battery_pct(), power_hal_is_charging(), power_hal_is_vbus_in());
     director_init();    // rooms + beats; boots on the meters (home)
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
     display_geometry_attach(disp, relayout);   // from here a turn resizes live
 
-    Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data on BLE...\n",
+    Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data...\n",
         board_caps().name, W, H, (unsigned long)millis());
 }
 
@@ -748,8 +758,10 @@ void loop() {
             }
         }
 
-        pair_tick();
-        touch_pair_tick();
+        if (!wifi_source_only()) {
+            pair_tick();
+            touch_pair_tick();
+        }
     }
 
     ble_state_t bs = ble_get_state();
