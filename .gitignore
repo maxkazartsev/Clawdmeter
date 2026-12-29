@@ -24,3 +24,11 @@ tools/package-lock.json
 __pycache__/
 *.pyc
 /.idea/
+
+# Wi-Fi credentials (copy firmware/src/secrets.example.h to secrets.h)
+secrets.h
+sdkconfig
+sdkconfig.old
+
+# The usage server's key (docs/wifi-source.md)
+tools/usage_server/.env

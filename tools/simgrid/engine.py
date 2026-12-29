@@ -393,6 +393,15 @@ class Engine:
                 self._send()
             return {"link": self.connected}
 
+    def wifi(self, session=42, weekly=63, reset_min=95, reset_hours=51):
+        """One reply from the Wi-Fi usage server on every board; shown while
+        the BLE link is down (docs/wifi-source.md)."""
+        reply = {"session_pct": float(session), "weekly_pct": float(weekly),
+                 "session_reset_min": float(reset_min), "weekly_reset_hours": float(reset_hours)}
+        with self.lock:
+            self._broadcast("wifi " + json.dumps(reply, separators=(",", ":")))
+            return {"wifi": reply}
+
     def battery(self, pct=87, charging=False, usb=False):
         """Battery percentage, charging, and USB-only (no battery) on every board."""
         with self.lock:
@@ -638,8 +647,8 @@ class Engine:
 
 # Actions callable by name from the CLI, scripts and the web GUI.
 ACTIONS = ("step", "payload", "preset", "stale", "alert", "clear", "activity", "event",
-           "sessions", "liveliness", "pace_marker", "clock", "link", "battery", "scenario", "scenario_play",
-           "scenario_pause", "scenario_step", "beat", "serial", "touch", "tap", "button",
+           "sessions", "liveliness", "pace_marker", "clock", "link", "wifi", "battery",
+           "scenario", "scenario_play", "scenario_pause", "scenario_step", "beat", "serial", "touch", "tap", "button",
            "press", "shot", "record", "record_stop", "status")
 
 

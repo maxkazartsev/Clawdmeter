@@ -20,7 +20,8 @@ struct SignalsUpdate {
                               // never when the meter's kind changed (usage_meter_kind)
     bool     meter_kind_changed; // a real sample measures something else than the
                               // last (session, week, spend), or another
-                              // account's (`an`): its % is a new baseline,
+                              // account's (`an`) or source's (Wi-Fi, the
+                              // app): its % is a new baseline,
                               // not a rise or a reset
     bool     account_switched;// the payload names another account than the
                               // last one that named one, or the same one picked

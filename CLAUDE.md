@@ -15,7 +15,8 @@ writes them to the device over BLE.
   does), `porting/`, `fonts.md`, `development.md`, `user-guide.md`,
   `daemon-parity.md` (the removed bash/Python daemons → the app).
 - `tools/`: asset converters, `ci/` (release and manifest scripts, with
-  unittests), `packaging/`. `research/clawd-official/`: the official Clawd
+  unittests), `usage_server/` (this Mac's usage for the Wi-Fi source,
+  `docs/wifi-source.md`), `packaging/`. `research/clawd-official/`: the official Clawd
   animation archive.
 - `docs/simulator.md`: simulator manual; `docs/sim-grid.md`: every panel at
   once (`tools/simgrid/`).
@@ -74,6 +75,7 @@ pio run -d firmware -e sim && (cd firmware && .pio/build/sim/program)   # simula
 python3 tools/simgrid/simgrid.py serve               # every panel at once (docs/sim-grid.md)
 (cd desktop && cargo test --workspace --locked)      # fmt/clippy/Windows check: desktop/CLAUDE.md
 python3 -m unittest discover -s tools/ci/tests        # release/manifest scripts
+python3 -m unittest discover -s tools/usage_server    # the Mac usage server
 ```
 
 One test: `pio test -d firmware -e native -f test_layout` (a `firmware/test/`

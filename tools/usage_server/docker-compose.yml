@@ -1,0 +1,28 @@
+# The usage server behind a reverse proxy that runs in Docker too
+# (docs/wifi-source.md). In .env next to this file:
+#   USAGE_KEY=<openssl rand -hex 24>
+#   PROXY_NETWORK=<the proxy's Docker network>
+name: clawdmeter
+services:
+  clawdmeter-usage:
+    build: .
+    container_name: clawdmeter-usage
+    init: true
+    restart: unless-stopped
+    environment:
+      USAGE_KEY: ${USAGE_KEY:?}
+    volumes: [claude:/data]
+    networks: [proxy]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options: {max-size: 1m, max-file: "2"}
+volumes:
+  claude:
+networks:
+  proxy:
+    name: ${PROXY_NETWORK:?}
+    external: true

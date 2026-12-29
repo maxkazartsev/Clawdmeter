@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "wifi_source.h"
 #include "performer.h"
 #include "mascot.h"
 #include "clawd_anim.h"
@@ -122,8 +123,9 @@ static lv_image_dsc_t battery_dscs[6];  // empty, low, medium, full, charging, p
 // Live meters when data is flowing; the same meters dimmed when the host is
 // connected but no usage update landed within DATA_FRESH_MS (stale: the last
 // numbers stay, visibly not live, and the status line says so); the pairing
-// hint when BLE is down. The corner Clawd stays in his seat in all three:
-// there is only ever one Clawd. Re-evaluated every loop in ui_tick_anim().
+// hint when BLE is down and Wi-Fi hasn't delivered either. The corner Clawd
+// stays in his seat in all three: there is only ever one Clawd. Re-evaluated
+// every loop in ui_tick_anim().
 #define STALE_OPA LV_OPA_40
 static uint32_t  last_data_ms = 0;      // lv_tick when the last valid usage update landed
 static bool      data_received = false; // any valid update since boot
@@ -134,6 +136,8 @@ static const uint32_t DATA_FRESH_MS = 90000;  // usage counts as "live" within t
 // ---- Shared ----
 static lv_image_dsc_t logo_dsc;
 static bool     s_ble_connected = false;   // cached BLE connection state
+static bool     s_wifi_feeding = false;    // ui_set_wifi_feeding
+static bool has_source(void) { return s_ble_connected || s_wifi_feeding; }
 static uint32_t connected_at_ms = 0;       // when we last entered CONNECTED ("Connected" dwell)
 static const uint32_t CONNECTED_SHOW_MS = 5000;   // how long "Connected" holds the status line
 
@@ -577,6 +581,7 @@ static void apply_pair_text(void) {
     // Only the touch hold talks back; the PWR hint stays as it is.
     if (!pwr && pair_hint == PAIR_HINT_HOLDING) note = PAIR_TEXT_HOLDING;
     else if (!pwr && pair_hint == PAIR_HINT_CLEARED) lines = PAIR_TEXT_CLEARED;
+    if (pair_hint == PAIR_HINT_WIFI_ONLY) lines = PAIR_TEXT_WIFI;
     for (int i = 0; i < 3; i++) lv_label_set_text(pair_lines[i], lines[i]);
     lv_label_set_text(pair_lines[3], note);
     lv_obj_set_style_text_color(pair_lines[3], pair_hint == PAIR_HINT_NORMAL ? COL_DIM : COL_ACCENT, 0);
@@ -613,6 +618,70 @@ static void build_pair_group(lv_obj_t* parent) {
     apply_pair_text();
 
     lv_obj_add_flag(pair_group, LV_OBJ_FLAG_HIDDEN);  // ui_update_ble_status decides
+}
+
+// The Wi-Fi setup screen (wifi_source.h), in the pairing hint's place: what to
+// do, a QR code that joins the board's network, and the same as text.
+static WifiSetup wifi_setup = {};
+static bool      wifi_setup_on = false;
+static lv_obj_t* setup_group = nullptr;
+
+static void draw_wifi_setup(void) {
+    if (!pair_group) return;
+    if (setup_group) lv_obj_delete(setup_group);
+    setup_group = nullptr;
+    for (lv_obj_t* l : pair_lines) {
+        if (wifi_setup_on) lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(l, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!wifi_setup_on) return;
+
+    const int16_t h = L.h - L.pair_y + L.status_y - lv_font_get_line_height(L.status_font) - 8;
+    setup_group = lv_obj_create(pair_group);
+    lv_obj_remove_style_all(setup_group);
+    lv_obj_set_size(setup_group, L.w, h);
+    lv_obj_clear_flag(setup_group, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(setup_group, LV_OBJ_FLAG_EVENT_BUBBLE);
+    // Rebuilt on every change and theme, so the colours aren't registered.
+    auto line = [](const lv_font_t* font, lv_color_t color, int16_t y, const char* text) {
+        lv_obj_t* l = lv_label_create(setup_group);
+        lv_obj_set_style_text_font(l, font, 0);
+        lv_obj_set_style_text_color(l, color, 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_set_size(l, L.pair_w, lv_font_get_line_height(font));
+        lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+        lv_label_set_text(l, text);
+    };
+    const int16_t head_h = lv_font_get_line_height(L.pair_font[1]);
+    const int16_t line_h = lv_font_get_line_height(L.pair_font[3]);
+    char text[64];
+    line(L.pair_font[1], wifi_setup.note[0] ? COL_ACCENT : COL_TEXT, 0,
+         wifi_setup.note[0] ? wifi_setup.note : "Scan to set up Wi-Fi");
+    snprintf(text, sizeof(text), "Network: %s", wifi_setup.ap);
+    line(L.pair_font[3], COL_DIM, h - 2 * line_h, text);
+    snprintf(text, sizeof(text), "Password: %s", wifi_setup.pass);
+    line(L.pair_font[3], COL_DIM, h - line_h, text);
+#if LV_USE_QRCODE
+    const int16_t border = 10;
+    const int16_t size = h - head_h - 2 * line_h - 2 * border - 16;
+    if (size < 60) return;
+    lv_obj_t* qr = lv_qrcode_create(setup_group);
+    lv_qrcode_set_size(qr, size);
+    lv_qrcode_set_dark_color(qr, lv_color_black());
+    lv_qrcode_set_light_color(qr, lv_color_white());
+    snprintf(text, sizeof(text), "WIFI:T:WPA;S:%s;P:%s;;", wifi_setup.ap, wifi_setup.pass);
+    lv_qrcode_update(qr, text, strlen(text));
+    lv_obj_set_style_border_color(qr, lv_color_white(), 0);   // the quiet zone scanners need
+    lv_obj_set_style_border_width(qr, border, 0);
+    lv_obj_align(qr, LV_ALIGN_TOP_MID, 0, head_h + 8);
+#endif
+}
+
+void ui_set_wifi_setup(const WifiSetup* setup) {
+    wifi_setup_on = setup != nullptr;
+    if (setup) wifi_setup = *setup;
+    draw_wifi_setup();
 }
 
 bool ui_pair_hint_visible(void) { return view_state == 0; }
@@ -1056,6 +1125,7 @@ void ui_set_reset_time(ResetTimeMode mode) {
 void ui_apply_theme(void) {
     for (int i = 0; i < n_themed; i++) paint(themed[i]);
     apply_pair_text();   // its last line follows the hold state
+    draw_wifi_setup();
     if (have_last_data) {
         apply_bar_colors(&last_data);
         if (codex_resets_card(&last_data)) draw_resets_card(&last_data);
@@ -1160,14 +1230,15 @@ static void show_data(const UsageData* data, lv_anim_enable_t anim) {
     apply_bar_colors(data);
 }
 
-// Pick the usage-view sub-screen: pairing hint (BLE down), stale meters
+// Pick the usage-view sub-screen: pairing hint (no source), stale meters
 // (connected but data has gone stale: dimmed, last values kept), or the live
 // meters. Only restyles on an actual change. The animated status line stays
 // visible everywhere and names the state.
 static void update_view_state(void) {
     if (!usage_group || !pair_group) return;
     int v;
-    if (!s_ble_connected) {
+    // Just cleared the pairing: the hint answers, even with Wi-Fi feeding.
+    if (!has_source() || wifi_setup_on || (pair_hint == PAIR_HINT_CLEARED && !s_ble_connected)) {
         v = 0;  // pairing hint
     } else if (data_received && data_ok && (lv_tick_get() - last_data_ms) < DATA_FRESH_MS) {
         v = 2;  // live usage
@@ -1228,7 +1299,7 @@ void ui_tick_anim(void) {
 
     if (still) {
         // One glyph, one word per state; redrawn only when it changes.
-        const char* text = !s_ble_connected ? "Waiting"
+        const char* text = !has_source() ? "Waiting"
                          : view_state == 1 ? (data_received ? "Stale" : "No data") : "Connected";
         if (text != still_shown) {
             still_shown = text;
@@ -1272,7 +1343,7 @@ void ui_tick_anim(void) {
     // Status text by priority. Whimsical messages only when connected & settled.
     const char* text;
     const bool named = account_can_show() && account_moment_on(&account_moments, now);
-    if (!s_ble_connected) {
+    if (!has_source() || wifi_setup_on) {
         text = "Waiting";              // advertising / waiting for a host connection
     } else if (view_state == 1) {      // stale — alternate so it reads as alive AND not live
         // A mono panel doesn't dim stale meters, so the word is the only cue: hold it.
@@ -1318,6 +1389,8 @@ void ui_update_ble_status(ble_state_t state, const char* name, const char* mac) 
     // pair / idle / usage — picked from connection + data freshness.
     update_view_state();
 }
+
+void ui_set_wifi_feeding(bool feeding) { s_wifi_feeding = feeding; }   // update_view_state runs every loop
 
 // The last battery reading, replayed by ui_relayout().
 static struct { int percent; bool charging, usb; bool set; } last_battery = { -1, false, false, false };
@@ -1392,7 +1465,7 @@ void ui_relayout(void) {
     resets_group = nullptr;
     fable_session = fable_weekly = FableOverlay{};
     for (lv_obj_t*& l : pair_lines) l = nullptr;
-    usage_group = pair_group = nullptr;
+    usage_group = pair_group = setup_group = nullptr;
     view_state = -1;
     still_shown = nullptr;
     frozen_shown = nullptr;
@@ -1406,6 +1479,7 @@ void ui_relayout(void) {
 
     if (have_last_data) show_data(&last_data, LV_ANIM_OFF);
     apply_title_font();
+    draw_wifi_setup();
     if (last_battery.set) ui_update_battery(last_battery.percent, last_battery.charging, last_battery.usb);
     if (alert_active) {
         alert_active = false;

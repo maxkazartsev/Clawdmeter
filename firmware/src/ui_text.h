@@ -10,6 +10,7 @@ static const char* const PAIR_TEXT_PWR[3]     = { "To pair", "hold the power but
 static const char* const PAIR_TEXT_BOOT[3]    = { "To pair", "hold the BOOT button", "for 3 seconds, then release" };
 static const char* const PAIR_TEXT_TOUCH[3]   = { "To pair", "touch and hold here", "for 5 seconds" };
 static const char* const PAIR_TEXT_CLEARED[3] = { "Ready to pair", "choose Clawdmeter", "on your computer" };
+static const char* const PAIR_TEXT_WIFI[3]    = { "Wi-Fi only", "waiting for", "the usage server" };
 static const char* const PAIR_TEXT_HOLDING    = "keep holding...";
 
 // Card pills: session, weekly, then the spend-capped account's spending and

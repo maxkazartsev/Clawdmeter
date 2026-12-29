@@ -8,6 +8,7 @@
 #include "data.h"
 #include "ui.h"
 #include "ble.h"
+#include "wifi_source.h"
 #include "performer.h"
 #include "mascot.h"
 #include "clawd_director.h"
@@ -132,6 +133,11 @@ static bool parse_json(const char* json, UsageData* out) {
 // touch hold on boards without PWR, and the `unpair` serial command all end
 // here.
 static void clear_pairing(const char* why) {
+    if (wifi_source_only()) {
+        Serial.printf("Bluetooth is off: Wi-Fi setup opened or closed (%s)\n", why);
+        wifi_source_setup_toggle();
+        return;
+    }
     Serial.printf("Pair: clearing bonds (%s), advertising\n", why);
     ble_clear_bonds();
     ui_set_pair_hint(PAIR_HINT_CLEARED);
@@ -217,6 +223,8 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "info") == 0)  send_info();
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
             else if (strcmp(cmd_buf, "ble") == 0) ble_print_status();
+            else if (strcmp(cmd_buf, "wifi_setup") == 0) wifi_source_setup_toggle();
+            else if (strcmp(cmd_buf, "wifi") == 0) wifi_source_print_status();
             else if (strcmp(cmd_buf, "disconnect") == 0) ble_disconnect_all();
             else if (strcmp(cmd_buf, "unpair") == 0) {
                 clear_pairing("serial");
@@ -404,18 +412,25 @@ void setup() {
     lv_indev_set_read_cb(indev, my_touch_cb);
 
     ota_init();         // before ble_init: the INFO characteristic reports the update slot
-    ble_init();
+    if (wifi_source_only()) {
+        Serial.println("BLE: off, usage comes over Wi-Fi only");
+        idle_set_computer_linked(true);   // no link to lose: display sleep mustn't wait for one
+    } else {
+        ble_init();
+    }
+    wifi_source_init();   // after ble_init, so its heap report counts both
     input_hal_init();
 
     theme_prefs_load();  // the saved palette, so the meters are built in it
     ui_init();
+    if (wifi_source_only()) ui_set_pair_hint(PAIR_HINT_WIFI_ONLY);
     ui_update_ble_status(ble_get_state(), ble_get_device_name(), ble_get_mac_address());
     ui_update_battery(power_hal_battery_pct(), power_hal_is_charging(), power_hal_is_vbus_in());
     director_init();    // rooms + beats; boots on the meters (home)
     clawd_prefs_init();  // the saved device settings, before the app says otherwise
     display_geometry_attach(disp, relayout);   // from here a turn resizes live
 
-    Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data on BLE...\n",
+    Serial.printf("Dashboard ready (%s, %dx%d) %lu ms after boot, waiting for data...\n",
         board_caps().name, W, H, (unsigned long)millis());
 }
 
@@ -575,12 +590,85 @@ static void button_run_release(ButtonSlot slot, ButtonRun* r) {
     *r = ButtonRun{};
 }
 
+// Which source is on the meters: the app while its numbers are fresh, else
+// Wi-Fi. By age, not by the BLE link: the computer keeps that up for the
+// keyboard with the app closed.
+static bool     app_fed = false;      // the app sent usage less than WIFI_SAMPLE_FRESH_MS ago
+static uint32_t app_fed_ms = 0;
+static bool     wifi_shown = false;   // the numbers on the meters came over Wi-Fi
+
+// Everything a new `usage` sets off, whichever source filled it (BLE or Wi-Fi).
+static void on_usage(void) {
+    // Fast + slow clock bookkeeping: rate sample (replays skipped),
+    // hook activity lift, event dedupe. See signals.h.
+    const SignalsUpdate sig = signals_ingest(&usage);
+    // The account on the device; another one (a button, the app's
+    // choice, its most recent account changing) is named for a moment.
+    ui_set_account(usage.account, usage.account_auto, sig.account_switched);
+    const bool session_reset = sig.session_reset;
+    const int g_before = sig.group_before;
+    const int g_after  = sig.group_after;
+    shown_group = g_after;
+    if (sig.event_fired)
+        Serial.printf("[%lu] hook event '%c' (#%lu)\n", (unsigned long)millis(),
+                      sig.event ? sig.event : '?', (unsigned long)sig.event_seq);
+    // Display sleep first: the quiet hours this payload brings also
+    // decide whether its own chimes sound.
+    if (usage.display_sleep >= 0) display_sleep_set((DisplaySleepMode)usage.display_sleep);
+    if (usage.quiet_hours.begins_in_min) idle_set_quiet_hours(usage.quiet_hours);
+    // 5-hour session limit refilled → ding so the user knows they can
+    // use Claude again (no-op on boards without sound). Gated on the
+    // app's opt-in `c` (reset_chime); the `chime` serial cmd ignores it.
+    if (session_reset && usage.chime && !idle_in_quiet_hours()) {
+        Serial.println("session reset detected — chime");
+        sound_hal_chime();
+    }
+    // Claude Code hook fired on the host: the same ding. Not gated on
+    // `c`: the app only sets `b` when its alert chime is on.
+    if (usage.beep && !idle_in_quiet_hours()) {
+        Serial.println("attention — chime");
+        sound_hal_chime();
+    }
+    if (usage.pace_marker >= 0) pace_marker_set(usage.pace_marker != 0);
+    if (usage.reset_time >= 0)  reset_time_set((ResetTimeMode)usage.reset_time);
+    if (usage.screensaver >= 0) screensaver_set(usage.screensaver);
+    if (usage.tap_face >= 0)    tap_face_set(usage.tap_face != 0);
+    if (usage.rotation >= -1)     rotation_set(usage.rotation);
+    if (usage.btn_primary >= 0)   button_action_set(BTN_SLOT_PRIMARY, usage.btn_primary);
+    if (usage.btn_secondary >= 0) button_action_set(BTN_SLOT_SECONDARY, usage.btn_secondary);
+    if (usage.btn_pwr >= 0)       button_action_set(BTN_SLOT_PWR, usage.btn_pwr);
+    if (usage.has_theme) theme_set(usage.theme);
+    if (usage.has_fable_color) fable_color_set(usage.fable_color);
+    // The app's "no data" doesn't blank numbers Wi-Fi keeps fresh.
+    if (usage.ok || !wifi_shown) ui_update(&usage);
+    if (usage.ok) wifi_shown = usage.from_wifi;
+    // A prompt (or you're back after a gap): you're at the computer,
+    // so a dimmed or dark panel wakes before Clawd notices you. A
+    // Stop or tool activity doesn't: Claude working alone isn't you.
+    // Display sleep keeps the panel dark through it (display_sleep.h).
+    if (sig.event_fired && (sig.event == 'p' || sig.event == 'b'))
+        idle_note_activity();
+    if (usage.liveliness > 0) liveliness_set(usage.liveliness);
+    if (usage.attn_anim_s >= 0) attn_anim_set(usage.attn_anim_s);
+    director_on_payload(&usage, &sig);
+    if (usage.alert_msg[0]) {
+        Serial.println("attention — mascot");
+        idle_note_activity();
+        director_alert(usage.alert_msg);
+    }
+    if (usage.alert_clear) director_alert_clear();
+    if (g_after != g_before)
+        Serial.printf("usage rate: group %d -> %d (s=%.2f%%)\n",
+            g_before, g_after, usage.session_pct);
+}
+
 void loop() {
     idle_tick();
     ota_ui_tick();   // before drawing: back over anything raised since (the screensaver face)
     lv_timer_handler();
     ui_tick_anim();
     ble_tick();
+    wifi_source_tick();
     ota_tick();
     power_hal_tick();
     imu_hal_tick();
@@ -701,69 +789,34 @@ void loop() {
 
     if (ble_has_data()) {
         if (parse_json(ble_get_data(), &usage)) {
-            // Fast + slow clock bookkeeping: rate sample (replays skipped),
-            // hook activity lift, event dedupe. See signals.h.
-            const SignalsUpdate sig = signals_ingest(&usage);
-            // The account on the device; another one (a button, the app's
-            // choice, its most recent account changing) is named for a moment.
-            ui_set_account(usage.account, usage.account_auto, sig.account_switched);
-            const bool session_reset = sig.session_reset;
-            const int g_before = sig.group_before;
-            const int g_after  = sig.group_after;
-            shown_group = g_after;
-            if (sig.event_fired)
-                Serial.printf("[%lu] hook event '%c' (#%lu)\n", (unsigned long)millis(),
-                              sig.event ? sig.event : '?', (unsigned long)sig.event_seq);
-            // Display sleep first: the quiet hours this payload brings also
-            // decide whether its own chimes sound.
-            if (usage.display_sleep >= 0) display_sleep_set((DisplaySleepMode)usage.display_sleep);
-            if (usage.quiet_hours.begins_in_min) idle_set_quiet_hours(usage.quiet_hours);
-            // 5-hour session limit refilled → ding so the user knows they can
-            // use Claude again (no-op on boards without sound). Gated on the
-            // app's opt-in `c` (reset_chime); the `chime` serial cmd ignores it.
-            if (session_reset && usage.chime && !idle_in_quiet_hours()) {
-                Serial.println("session reset detected — chime");
-                sound_hal_chime();
+            if (usage.ok) {
+                app_fed = true;
+                app_fed_ms = millis();
             }
-            // Claude Code hook fired on the host: the same ding. Not gated on
-            // `c`: the app only sets `b` when its alert chime is on.
-            if (usage.beep && !idle_in_quiet_hours()) {
-                Serial.println("attention — chime");
-                sound_hal_chime();
-            }
-            if (usage.pace_marker >= 0) pace_marker_set(usage.pace_marker != 0);
-            if (usage.reset_time >= 0)  reset_time_set((ResetTimeMode)usage.reset_time);
-            if (usage.screensaver >= 0) screensaver_set(usage.screensaver);
-            if (usage.tap_face >= 0)    tap_face_set(usage.tap_face != 0);
-            if (usage.rotation >= -1)     rotation_set(usage.rotation);
-            if (usage.btn_primary >= 0)   button_action_set(BTN_SLOT_PRIMARY, usage.btn_primary);
-            if (usage.btn_secondary >= 0) button_action_set(BTN_SLOT_SECONDARY, usage.btn_secondary);
-            if (usage.btn_pwr >= 0)       button_action_set(BTN_SLOT_PWR, usage.btn_pwr);
-            if (usage.has_theme) theme_set(usage.theme);
-            if (usage.has_fable_color) fable_color_set(usage.fable_color);
-            ui_update(&usage);
+            on_usage();
             ota_on_payload();   // a freshly updated image can be kept (ota.h)
-            // A prompt (or you're back after a gap): you're at the computer,
-            // so a dimmed or dark panel wakes before Clawd notices you. A
-            // Stop or tool activity doesn't: Claude working alone isn't you.
-            // Display sleep keeps the panel dark through it (display_sleep.h).
-            if (sig.event_fired && (sig.event == 'p' || sig.event == 'b'))
-                idle_note_activity();
-            if (usage.liveliness > 0) liveliness_set(usage.liveliness);
-            if (usage.attn_anim_s >= 0) attn_anim_set(usage.attn_anim_s);
-            director_on_payload(&usage, &sig);
-            if (usage.alert_msg[0]) {
-                Serial.println("attention — mascot");
-                idle_note_activity();
-                director_alert(usage.alert_msg);
-            }
-            if (usage.alert_clear) director_alert_clear();
-            if (g_after != g_before)
-                Serial.printf("usage rate: group %d -> %d (s=%.2f%%)\n",
-                    g_before, g_after, usage.session_pct);
             ble_send_ack();
         } else {
             ble_send_nack();
+        }
+    }
+    // Wi-Fi fills in while the app doesn't deliver, with a sample newer than
+    // the app's last one.
+    const uint32_t app_age = millis() - app_fed_ms;
+    if (app_age >= WIFI_SAMPLE_FRESH_MS) app_fed = false;
+    if (!(app_fed && bs == BLE_STATE_CONNECTED) &&
+        wifi_source_take(&usage, app_fed ? app_age : WIFI_SAMPLE_FRESH_MS)) on_usage();
+    ui_set_wifi_feeding(wifi_source_has_fed());
+    {
+        static uint32_t shown = 0;
+        WifiSetup setup;
+        const uint32_t rev = wifi_source_setup(&setup);
+        if (rev != shown) {
+            if (!shown && setup.wake) idle_note_activity();
+            shown = rev;
+            ui_set_wifi_setup(rev ? &setup : nullptr);
+            if (rev) Serial.printf("Wi-Fi setup: join \"%s\", then http://192.168.4.1 %s\n", setup.ap, setup.note);
+            else Serial.println("Wi-Fi setup: closed");
         }
     }
 
