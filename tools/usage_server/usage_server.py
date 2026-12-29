@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Serve this Mac's Claude Code usage to a Clawdmeter on Wi-Fi.
+
+    /usr/bin/python3 usage_server.py once        print the current usage and exit
+    /usr/bin/python3 usage_server.py serve       run in this terminal
+    /usr/bin/python3 usage_server.py install     run in the background, from every login
+    /usr/bin/python3 usage_server.py uninstall   stop that and remove it
+
+The board polls http://<this Mac>:8787/usage.json (docs/wifi-source.md).
+
+The numbers come from `claude -p /usage`, which Claude Code answers itself: it
+sends no message, uses no tokens and never starts a 5-hour window. This
+program doesn't read the Claude sign-in. Standard library only, Python 3.9+.
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import plistlib
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+PORT = 8787
+LABEL = "com.clawdmeter.usage-server"
+HOME = Path.home()
+APP_DIR = HOME / "Library/Application Support/Clawdmeter Usage Server"
+PLIST = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
+LOG = HOME / "Library/Logs/clawdmeter-usage-server.log"
+
+# Seconds. Claude Code's usage endpoint is rate-limited, and its own sessions
+# use it too: the same budget as the desktop app's (cadence.rs, backoff.rs).
+POLL_RUNNING = 300        # a 5-hour window is running
+POLL_IDLE = 720           # none is
+MIN_GAP = 120
+MISS_PAUSES = (600, 1200, 1800)
+MAX_AGE = 1800            # an older reading isn't served: the board shows "Stale"
+CLI_TIMEOUT = 30
+
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+
+
+class UsageError(Exception):
+    pass
+
+
+# ---- Parsing ----
+
+LINE = re.compile(r"^Current (session|week)(?: \(all models\))?: *(\d+(?:\.\d+)?)% used(.*)$", re.M)
+RESET = re.compile(
+    r"resets (?:(?P<month>[A-Za-z]{3,9}) (?P<day>\d{1,2})(?:, (?P<year>\d{4}))?(?:,| at)? )?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?(?: ?(?P<half>[ap]m))?(?: *\((?P<zone>[^)]+)\))?", re.I)
+
+
+def parse_reset(text, now):
+    """Unix time of "... resets Oct 13 at 7am (Europe/Berlin)", or None.
+
+    The year is only printed when it isn't the current one; without it the
+    next occurrence counts, and one less than an hour ago is kept.
+    """
+    m = RESET.search(text)
+    if not m:
+        return None
+    try:
+        tz = ZoneInfo(m["zone"]) if m["zone"] else None
+        hour = int(m["hour"])
+        if m["half"]:
+            hour = hour % 12 + (12 if m["half"].lower() == "pm" else 0)
+        clock = dt.time(hour, int(m["minute"] or 0))
+        oldest = now - 3600
+        today = dt.datetime.fromtimestamp(now, tz).date()
+        if m["month"]:
+            month, day = MONTHS.index(m["month"][:3].lower()) + 1, int(m["day"])
+            years = [int(m["year"])] if m["year"] else [today.year - 1, today.year, today.year + 1]
+            days = [dt.date(y, month, day) for y in years if (month, day) != (2, 29) or y % 4 == 0]
+        else:
+            days = [today + dt.timedelta(d) for d in (-1, 0, 1)]
+        for d in days:
+            at = dt.datetime.combine(d, clock, tz).timestamp()
+            if m["year"] or at >= oldest:
+                return at
+    except (ValueError, KeyError, OSError):   # not a date, or an unknown zone
+        pass
+    return None
+
+
+def parse_cli(stdout, now):
+    """The reading in the output of `claude --output-format json -p /usage`."""
+    try:
+        text = json.loads(stdout[stdout.index("{"):])["result"]
+        found = {m[1]: m for m in reversed(list(LINE.finditer(text)))}
+    except (ValueError, KeyError, TypeError):
+        raise UsageError("unexpected output from claude: %.160s" % stdout.strip()) from None
+    if "week" not in found:
+        # Signed out, not a subscription, or the usage endpoint is resting.
+        raise UsageError("no weekly usage in claude's answer: %.160s" % text.strip())
+    reading = {"read_at": now}
+    for name in ("session", "week"):
+        m = found.get(name)   # no session line: no 5-hour window is running
+        reading[name] = {"pct": float(m[2]) if m else 0.0, "resets_at": parse_reset(m[3], now) if m else None}
+    return reading
+
+
+def reply(reading, now):
+    """What the board gets. A window whose reset has passed is back at 0."""
+    def window(w):
+        if w["resets_at"] is None:
+            return w["pct"], None
+        left = w["resets_at"] - now
+        return (w["pct"], left) if left > 0 else (0.0, None)
+
+    s_pct, s_left = window(reading["session"])
+    w_pct, w_left = window(reading["week"])
+    return {
+        "session_pct": s_pct,
+        "weekly_pct": w_pct,
+        "session_reset_min": None if s_left is None else int(s_left // 60),
+        "weekly_reset_hours": None if w_left is None else round(w_left / 3600, 2),
+        "updated": dt.datetime.fromtimestamp(reading["read_at"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+# ---- Reading ----
+
+def find_claude():
+    extra = [str(HOME / ".local/bin"), str(HOME / ".claude/local"), "/opt/homebrew/bin", "/usr/local/bin"]
+    found = shutil.which("claude", path=os.pathsep.join([os.environ.get("PATH", "")] + extra))
+    if not found:
+        raise UsageError("Claude Code (`claude`) isn't installed")
+    return found
+
+
+def read_usage():
+    cwd = APP_DIR / "run"   # one fixed folder: Claude Code keeps state per folder
+    cwd.mkdir(parents=True, exist_ok=True)
+    cmd = [find_claude(), "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
+           "--settings", '{"disableAllHooks":true}', "-p", "/usage"]
+    try:
+        p = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=CLI_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise UsageError("claude took longer than %d s" % CLI_TIMEOUT) from None
+    except OSError as e:
+        raise UsageError("could not run claude: %s" % e) from None
+    return parse_cli(p.stdout or p.stderr, time.time())
+
+
+class Source:
+    """Keeps the last reading and decides when to take the next one."""
+
+    def __init__(self, read=read_usage):
+        self.read = read
+        self.reading = None
+        self.misses = 0
+        self.next_at = 0.0
+        self.last_line = None
+
+    def tick(self, now):
+        # The second test: the clock was set back.
+        if now < self.next_at <= now + max(MISS_PAUSES):
+            return
+        try:
+            r = self.read()
+        except UsageError as e:
+            pause = MISS_PAUSES[min(self.misses, len(MISS_PAUSES) - 1)]
+            self.misses += 1
+            self.next_at = now + pause
+            self.log("no usage, next try in %d min: %s" % (pause // 60, e))
+            return
+        self.reading, self.misses = r, 0
+        reset = r["session"]["resets_at"]
+        running = reset is not None and reset > now
+        self.next_at = now + (POLL_RUNNING if running else POLL_IDLE)
+        if running:   # see the next window soon after this one ends
+            self.next_at = min(self.next_at, max(reset + 60, now + MIN_GAP))
+        self.log("session %.0f %%, week %.0f %%" % (r["session"]["pct"], r["week"]["pct"]))
+
+    def current(self, now):
+        r = self.reading
+        return reply(r, now) if r and now - r["read_at"] < MAX_AGE else None
+
+    def log(self, line):
+        if line != self.last_line:
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), line, flush=True)
+        self.last_line = line
+
+
+# ---- Serving ----
+
+def make_server(source, port, host=""):
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 10
+
+        def do_GET(self):
+            if self.path.split("?")[0] != "/usage.json":
+                return self.answer(404, {"error": "only /usage.json"})
+            body = source.current(time.time())
+            if body is None:
+                return self.answer(503, {"error": "no recent usage"})
+            self.answer(200, body)
+
+        def answer(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def url(port):
+    return "http://%s.local:%d/usage.json" % (socket.gethostname().split(".")[0], port)
+
+
+def serve(port):
+    source = Source()
+    server = make_server(source, port)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print("serving %s" % url(port), flush=True)
+    while True:
+        source.tick(time.time())
+        time.sleep(5)   # short, so a Mac that wakes up reads again at once
+
+
+# ---- Background service (a LaunchAgent) ----
+
+def launchctl(*args):
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+
+
+def service_plist(script, port):
+    env = {"PATH": os.pathsep.join([str(Path(find_claude()).parent), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])}
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        env["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
+    return {
+        "Label": LABEL,
+        "ProgramArguments": [sys.executable, str(script), "serve", "--port", str(port)],
+        "EnvironmentVariables": env,
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ThrottleInterval": 30,
+        "StandardOutPath": str(LOG),
+        "StandardErrorPath": str(LOG),
+    }
+
+
+def stop_service():
+    launchctl("bootout", "gui/%d/%s" % (os.getuid(), LABEL))
+    for _ in range(50):   # bootout returns before the service is gone
+        if launchctl("print", "gui/%d/%s" % (os.getuid(), LABEL)).returncode:
+            return
+        time.sleep(0.1)
+
+
+def install(port):
+    # A copy: macOS keeps background services out of ~/Documents and ~/Desktop.
+    script = APP_DIR / "usage_server.py"
+    plist = service_plist(script, port)
+    for d in (APP_DIR, PLIST.parent, LOG.parent):
+        d.mkdir(parents=True, exist_ok=True)
+    if Path(__file__).resolve() != script.resolve():
+        shutil.copyfile(__file__, script)
+    stop_service()
+    PLIST.write_bytes(plistlib.dumps(plist))
+    p = launchctl("bootstrap", "gui/%d" % os.getuid(), str(PLIST))
+    if p.returncode:
+        raise UsageError("launchctl: %s" % (p.stderr or p.stdout).strip())
+    print("Running, and at every login. URL for the board:\n  %s\nLog: %s" % (url(port), LOG))
+
+
+def uninstall():
+    stop_service()
+    PLIST.unlink(missing_ok=True)
+    LOG.unlink(missing_ok=True)
+    (APP_DIR / "usage_server.py").unlink(missing_ok=True)
+    for d in (APP_DIR / "run", APP_DIR):
+        try:
+            d.rmdir()   # only when empty
+        except OSError:
+            pass
+    print("Removed.")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["once", "serve", "install", "uninstall"])
+    ap.add_argument("--port", type=int, default=PORT)
+    args = ap.parse_args()
+    try:
+        if args.command == "once":
+            print(json.dumps(reply(read_usage(), time.time()), indent=2))
+        elif args.command == "serve":
+            serve(args.port)
+        elif args.command == "install":
+            install(args.port)
+        else:
+            uninstall()
+    except (UsageError, OSError) as e:
+        sys.exit("error: %s" % e)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

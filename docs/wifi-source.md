@@ -26,6 +26,31 @@ The ESP32-S3 joins 2.4 GHz networks only.
 certificate fails. `http://` works too, and sends everything unencrypted.
 Redirects aren't followed.
 
+### A server on your Mac
+
+`tools/usage_server/usage_server.py` serves this Mac's Claude Code usage. It
+needs Claude Code signed in to a subscription, and nothing else to install:
+
+```bash
+/usr/bin/python3 tools/usage_server/usage_server.py once       # print the numbers
+/usr/bin/python3 tools/usage_server/usage_server.py install    # run now and at every login
+/usr/bin/python3 tools/usage_server/usage_server.py uninstall
+```
+
+`install` prints the URL for `secrets.h`. It uses the Mac's `.local` name, so
+it survives a new IP address. The numbers come from `claude -p /usage`, which
+uses no tokens and never starts a 5-hour window. They are read every 5
+minutes while a window runs, else every 12. After a failed read it waits 10 to
+30 minutes, and a reading older than 30 minutes is no longer served. The
+meters go stale while the Mac sleeps.
+
+Anyone on the same network can read the percentages and reset times. Nothing
+else is served.
+
+`install` copies the script to `~/Library/Application Support`, so run it
+again after an update. An account without a 5-hour limit shows the session at
+0 %, and spend-limited accounts aren't supported.
+
 ### Without Bluetooth
 
 `#define CLAWD_BLUETOOTH 0` in `secrets.h` leaves Bluetooth off: the board
