@@ -24,3 +24,8 @@ tools/package-lock.json
 __pycache__/
 *.pyc
 /.idea/
+
+# Wi-Fi credentials (copy firmware/src/secrets.example.h to secrets.h)
+secrets.h
+sdkconfig
+sdkconfig.old

@@ -8,6 +8,7 @@
 #include "data.h"
 #include "ui.h"
 #include "ble.h"
+#include "wifi_source.h"
 #include "performer.h"
 #include "mascot.h"
 #include "clawd_director.h"
@@ -217,6 +218,7 @@ static void check_serial_cmd() {
             else if (strcmp(cmd_buf, "info") == 0)  send_info();
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
             else if (strcmp(cmd_buf, "ble") == 0) ble_print_status();
+            else if (strcmp(cmd_buf, "wifi") == 0) wifi_source_print_status();
             else if (strcmp(cmd_buf, "disconnect") == 0) ble_disconnect_all();
             else if (strcmp(cmd_buf, "unpair") == 0) {
                 clear_pairing("serial");
@@ -405,6 +407,7 @@ void setup() {
 
     ota_init();         // before ble_init: the INFO characteristic reports the update slot
     ble_init();
+    wifi_source_init();   // after ble_init, so its heap report counts both
     input_hal_init();
 
     theme_prefs_load();  // the saved palette, so the meters are built in it
@@ -581,6 +584,7 @@ void loop() {
     lv_timer_handler();
     ui_tick_anim();
     ble_tick();
+    wifi_source_tick();
     ota_tick();
     power_hal_tick();
     imu_hal_tick();
