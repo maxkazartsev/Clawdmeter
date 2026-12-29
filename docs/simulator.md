@@ -125,7 +125,7 @@ SDL_VIDEODRIVER=dummy SIM_FAST=1 SIM_SCENARIO=sim/director.jsonl \
 | `SIM_TURNS=<mask>` | Play a board that turns its picture: bit n = turn n (`15` all four, `3` the CYD 2.8's portrait and landscape). The `rotation [auto|0-3]` serial command then turns it live, resizing and rebuilding the UI as the board would; unsupported values are refused. |
 | `SIM_NO_TOUCH=1` | Play a board without a touchscreen: `B` (BOOT) dismisses an active alert before it does anything else. |
 | `SIM_NO_PWR=1` | Play a board without a PWR button (like the LCD-4): `P` does nothing and the pairing hint offers the touch-hold gesture. |
-| `SIM_WIFI_ONLY=1` | Start as a board with Bluetooth off (`docs/wifi-source.md`): its waiting screen, and no pairing gesture. |
+| `SIM_WIFI_ONLY=1` | Start as a board with Bluetooth off (`docs/wifi-source.md`): its waiting screen; the pairing hold opens the Wi-Fi setup screen. |
 | `SIM_WIFI_SETUP=<note>` | Start on the Wi-Fi setup screen, with that note as its heading (empty: the usual one). |
 | `SIM_NO_BATTERY=1` | Start on USB power with no battery fitted (same as pressing `U`). |
 | `SIM_EDGE_WATCH=1` | Log non-black pixel counts in the bottom 16 rows and right 16 columns to expose stray edge rendering. |

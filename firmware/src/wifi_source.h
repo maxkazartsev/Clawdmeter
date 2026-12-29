@@ -20,8 +20,9 @@ bool wifi_source_only(void);
 // is off, or on request.
 struct WifiSetup {
     char ap[24];     // the board's network
-    char pass[12];   // its password: digits, new on every boot
+    char pass[13];   // its password: random letters and digits, new on every boot
     char note[48];   // what to do or what went wrong, "" for nothing special
+    bool wake;       // light the panel: someone asked for it, or it is the first since the last network
 };
 void wifi_source_setup_toggle(void);
 uint32_t wifi_source_setup(WifiSetup* out);   // 0 = closed, else changes whenever `out` does

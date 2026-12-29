@@ -87,13 +87,18 @@ time, and closes it.
 1. Scan the QR code. The phone joins the board's own network
    (`Clawdmeter-…`, a new password on every boot).
 2. Pick a network on the page that opens (else open `http://192.168.4.1`) and
-   type its password.
+   type its password. Closing the screen while it is joining cancels.
 
 The last three networks picked this way are kept in NVS and tried first. A
 network that isn't there yet is kept too, so a phone's own hotspot can be
 typed in first and turned on after (2.4 GHz: "Maximize Compatibility" on an
 iPhone). While nobody uses the page, the board looks for its saved networks
 every minute. Networks with a sign-in page of their own don't work.
+
+![The Wi-Fi setup screen, in the simulator](images/wifi-setup-sim.png)
+
+A picked network with the same name as one in `secrets.h` doesn't replace it:
+the board tries both passwords.
 
 `secrets.h` can name two more networks (`CLAWD_WIFI_SSID_2` and `_3`). An
 empty network name in `CLAWD_WIFI_SSID` clears the picked ones as well.

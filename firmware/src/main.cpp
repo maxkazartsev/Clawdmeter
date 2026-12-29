@@ -812,7 +812,7 @@ void loop() {
         WifiSetup setup;
         const uint32_t rev = wifi_source_setup(&setup);
         if (rev != shown) {
-            if (!shown) idle_note_activity();   // it needs someone: light the panel
+            if (!shown && setup.wake) idle_note_activity();
             shown = rev;
             ui_set_wifi_setup(rev ? &setup : nullptr);
             if (rev) Serial.printf("Wi-Fi setup: join \"%s\", then http://192.168.4.1 %s\n", setup.ap, setup.note);

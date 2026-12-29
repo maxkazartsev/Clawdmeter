@@ -9,7 +9,7 @@
 The board polls http://<this Mac>:8787/usage.json (docs/wifi-source.md).
 `install` and `uninstall` are for macOS; on a Linux server, docker-compose.yml
 next to this file runs `serve`. With USAGE_KEY in the environment, only
-/usage.json?key=<USAGE_KEY> is answered.
+/usage.json?key=<USAGE_KEY> is answered; `install` doesn't take a key.
 
 The numbers come from `claude -p /usage`, which Claude Code answers itself: it
 sends no message, uses no tokens and never starts a 5-hour window. This
@@ -313,6 +313,8 @@ def stop_service():
 
 
 def install(port):
+    if os.environ.get("USAGE_KEY"):
+        raise UsageError("install doesn't support USAGE_KEY; unset it, or run `serve` yourself")
     # A copy: macOS keeps background services out of ~/Documents and ~/Desktop.
     script = APP_DIR / "usage_server.py"
     plist = service_plist(script, port)

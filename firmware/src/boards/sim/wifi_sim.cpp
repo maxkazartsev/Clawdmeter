@@ -37,8 +37,9 @@ uint32_t wifi_source_setup(WifiSetup* out) {
     if (!setup_open) return 0;
     const char* note = getenv("SIM_WIFI_SETUP");
     snprintf(out->ap, sizeof(out->ap), "Clawdmeter-1A2B");
-    snprintf(out->pass, sizeof(out->pass), "12345678");
+    snprintf(out->pass, sizeof(out->pass), "k7mwq2xh9dtr");
     snprintf(out->note, sizeof(out->note), "%s", note ? note : "");
+    out->wake = true;
     return 1;
 }
 

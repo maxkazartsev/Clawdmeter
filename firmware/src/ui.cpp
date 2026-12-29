@@ -655,7 +655,7 @@ static void draw_wifi_setup(void) {
     };
     const int16_t head_h = lv_font_get_line_height(L.pair_font[1]);
     const int16_t line_h = lv_font_get_line_height(L.pair_font[3]);
-    char text[48];
+    char text[64];
     line(L.pair_font[1], wifi_setup.note[0] ? COL_ACCENT : COL_TEXT, 0,
          wifi_setup.note[0] ? wifi_setup.note : "Scan to set up Wi-Fi");
     snprintf(text, sizeof(text), "Network: %s", wifi_setup.ap);

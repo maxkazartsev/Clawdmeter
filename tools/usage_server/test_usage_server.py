@@ -217,6 +217,14 @@ class Http(unittest.TestCase):
 
 
 class Service(unittest.TestCase):
+    def test_install_refuses_a_key(self):
+        with mock.patch.dict(us.os.environ, {"USAGE_KEY": "k"}), \
+                mock.patch.object(us, "launchctl") as launchctl, mock.patch.object(us.shutil, "copyfile") as copy:
+            with self.assertRaises(us.UsageError):
+                us.install(1)
+        launchctl.assert_not_called()
+        copy.assert_not_called()
+
     def test_plist(self):
         with mock.patch.object(us, "find_claude", return_value="/x/bin/claude"):
             p = us.service_plist(Path("/a b/usage_server.py"), 9000)

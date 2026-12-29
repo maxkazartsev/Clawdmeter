@@ -141,13 +141,14 @@ static WifiNetwork network_load(Preferences& prefs, const char* ssid_key, const 
     return n;
 }
 
-// cfg.net from the two lists; a picked network replaces one of the same name.
+// cfg.net from the two lists. The same name with another password stays: either
+// one may be the wrong or the old one.
 static void networks_merge(void) {
     cfg.nets = 0;
     auto take = [](const WifiNetwork& n) {
         if (!n.ssid[0]) return;
         for (int i = 0; i < cfg.nets; i++)
-            if (strcmp(cfg.net[i].ssid, n.ssid) == 0) return;
+            if (strcmp(cfg.net[i].ssid, n.ssid) == 0 && strcmp(cfg.net[i].pass, n.pass) == 0) return;
         cfg.net[cfg.nets++] = n;
     };
     for (const WifiNetwork& n : cfg.added) take(n);
@@ -349,20 +350,28 @@ static bool poll(char* body) {
 #define SETUP_CLOSED_MS      600000   // ... after someone closed it
 #define SETUP_IDLE_MS        300000   // nobody joined it: close it and try the saved networks
 #define SETUP_LOOK_MS        60000    // how often it looks for a saved network meanwhile
+#define SETUP_USE_MS         180000   // a phone counts as using the page this long after joining or loading it
 #define SETUP_TRY_MS         20000    // how long a picked network gets
+
+static bool setup_wakes = true;   // light the panel for the next setup; the network task's
 
 static void setup_show(const char* note) {
     static char ap[sizeof(WifiSetup::ap)] = "", pass[sizeof(WifiSetup::pass)];
     static uint32_t rev = 0;
     if (!ap[0]) {
         snprintf(ap, sizeof(ap), "Clawdmeter-%04X", (unsigned)(uint16_t)(ESP.getEfuseMac() >> 32));
-        snprintf(pass, sizeof(pass), "%08lu", (unsigned long)(esp_random() % 100000000UL));
+        // 60 bits: a recorded join mustn't be guessable, as the page carries the
+        // home network's password over this network. No 0/o, 1/l.
+        static const char set[] = "abcdefghijkmnpqrstuvwxyz23456789";
+        static_assert(sizeof(set) == 33, "5 random bits pick a character");
+        for (size_t i = 0; i < sizeof(pass) - 1; i++) pass[i] = set[esp_random() & 31];
     }
     NetReport r = report_get();
     if (r.setup_rev && strcmp(r.setup.note, note) == 0) return;
     strlcpy(r.setup.ap, ap, sizeof(r.setup.ap));
     strlcpy(r.setup.pass, pass, sizeof(r.setup.pass));
     strlcpy(r.setup.note, note, sizeof(r.setup.note));
+    r.setup.wake = setup_wakes;
     r.setup_rev = ++rev;
     r.state = NET_JOINING;
     r.ip[0] = '\0';
@@ -393,10 +402,13 @@ static const char PAGE_HEAD[] =
     "label{display:block;margin:1em 0}select,input,button{font:inherit;width:100%;box-sizing:border-box;padding:.6em;"
     "margin-top:.3em}</style>";
 
-// The page, with the networks of the last scan, strongest first.
-static String setup_page(int found) {
+// The page, with the networks of the last scan, strongest first. `token` comes
+// back with the form.
+static String setup_page(int found, const char* token) {
     String page = PAGE_HEAD;
-    page += "<h2>Choose a Wi-Fi network</h2><form method=post action=/save><label>Network<select name=s>";
+    page += "<h2>Choose a Wi-Fi network</h2><form method=post action=/save><input type=hidden name=t value=";
+    page += token;
+    page += "><label>Network<select name=s>";
     String names = "\n";
     for (int i = 0; i < found; i++) {
         const String ssid = WiFi.SSID(i);
@@ -422,17 +434,41 @@ static SetupEnd setup_serve(bool by_hand, const char* note, WifiNetwork* picked)
     WiFi.disconnect();
     setup_show(note);
     WiFi.mode(WIFI_AP_STA);
-    const String page = setup_page(WiFi.scanNetworks());
+    // Another site open on the phone can post to this page too: only a form
+    // this page served, at the board's own address, may pick a network.
+    char token[17];
+    snprintf(token, sizeof(token), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    const String page = setup_page(WiFi.scanNetworks(), token);
     WiFi.scanDelete();
     const NetReport r = report_get();
-    if (!WiFi.softAP(r.setup.ap, r.setup.pass)) return SETUP_LEFT;
-    const String home = "http://" + WiFi.softAPIP().toString() + "/";
+    auto radio_back = [] {
+        WiFi.softAPdisconnect(true);
+        WiFi.mode(WIFI_STA);
+        WiFi.setAutoReconnect(true);
+    };
+    if (!WiFi.softAP(r.setup.ap, r.setup.pass)) {
+        radio_back();
+        return SETUP_LEFT;
+    }
+    const String address = WiFi.softAPIP().toString(), home = "http://" + address + "/";
     DNSServer dns;
     dns.start(53, "*", WiFi.softAPIP());   // every name leads here: phones then open the page by themselves
     WebServer web(80);
     bool done = false;
-    web.on("/", [&] { web.send(200, "text/html", page); });
+    uint32_t used = millis();
+    auto go_home = [&] {
+        web.sendHeader("Location", home);
+        web.send(302, "text/plain", "");
+    };
+    // The DNS above gives every site's name this address, so the name counts.
+    web.on("/", [&] {
+        if (web.hostHeader() != address) return go_home();
+        used = millis();
+        web.send(200, "text/html", page);
+    });
     web.on("/save", HTTP_POST, [&] {
+        if (web.hostHeader() != address || web.arg("t") != token) return go_home();
+        used = millis();
         const String ssid = web.arg("o").length() ? web.arg("o") : web.arg("s"), pass = web.arg("p");
         const bool ok = ssid.length() && ssid.length() < sizeof(picked->ssid) &&
                         (!pass.length() || (pass.length() >= 8 && pass.length() < sizeof(picked->pass) - 1));
@@ -448,14 +484,12 @@ static SetupEnd setup_serve(bool by_hand, const char* note, WifiNetwork* picked)
         web.send(ok ? 200 : 400, "text/html", answer);
         done = ok;
     });
-    web.onNotFound([&] {
-        web.sendHeader("Location", home);
-        web.send(302, "text/plain", "");
-    });
+    web.onNotFound(go_home);
     web.begin();
 
     SetupEnd end = SETUP_PICKED;
     uint32_t idle_since = millis(), looked = millis();
+    int phones = 0;
     while (!done) {
         dns.processNextRequest();
         web.handleClient();
@@ -464,11 +498,14 @@ static SetupEnd setup_serve(bool by_hand, const char* note, WifiNetwork* picked)
             end = SETUP_CLOSED;
             break;
         }
-        if (WiFi.softAPgetStationNum()) {
+        const int joined = WiFi.softAPgetStationNum();
+        if (joined > phones) used = millis();
+        phones = joined;
+        setup_show(phones ? "Now open 192.168.4.1" : note);
+        // A phone may join by itself and stay: being joined isn't using it.
+        if (phones && millis() - used < SETUP_USE_MS) {
             idle_since = looked = millis();
-            setup_show("Now open 192.168.4.1");
         } else {
-            setup_show(note);
             if (millis() - idle_since >= SETUP_IDLE_MS) {
                 end = SETUP_LEFT;
                 break;
@@ -490,18 +527,19 @@ static SetupEnd setup_serve(bool by_hand, const char* note, WifiNetwork* picked)
     if (done) delay(500);   // let the answer reach the phone
     web.stop();
     dns.stop();
-    WiFi.softAPdisconnect(true);
-    WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
+    radio_back();
     return end;
 }
 
 // The whole setup; returns how long to wait for a network before the next one.
 static char note[sizeof(WifiSetup::note)] = "";   // what became of the last pick; cleared once online
 static uint32_t setup_run(bool by_hand) {
+    // Reopening again and again without a network mustn't keep the panel lit.
+    if (by_hand) setup_wakes = true;
     for (;;) {
         WifiNetwork n = {};
         const SetupEnd end = setup_serve(by_hand, note, &n);
+        setup_wakes = false;
         if (end != SETUP_PICKED) {
             setup_hide();
             return end == SETUP_CLOSED ? SETUP_CLOSED_MS : SETUP_AGAIN_MS;
@@ -511,7 +549,13 @@ static uint32_t setup_run(bool by_hand) {
         setup_show(trying);
         begin(n);
         const uint32_t started = millis();
-        while (WiFi.status() != WL_CONNECTED && millis() - started < SETUP_TRY_MS) delay(100);
+        while (WiFi.status() != WL_CONNECTED && millis() - started < SETUP_TRY_MS && !setup_toggled) delay(100);
+        const bool cancelled = setup_toggled;
+        setup_toggled = false;
+        if (cancelled && WiFi.status() != WL_CONNECTED) {
+            setup_hide();
+            return SETUP_CLOSED_MS;
+        }
         const uint8_t why = drop_reason;
         const bool refused = WiFi.status() != WL_CONNECTED &&
                              (why == WIFI_REASON_AUTH_FAIL || why == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
@@ -574,6 +618,7 @@ static void net_task(void*) {
                 report_set(r);
                 poll_wait = 0;   // joined: poll now
                 setup_after = SETUP_AFTER_LOST_MS;
+                setup_wakes = true;
                 note[0] = '\0';
                 failures = 0;
             }
