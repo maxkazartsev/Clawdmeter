@@ -116,7 +116,7 @@ SDL_VIDEODRIVER=dummy SIM_FAST=1 SIM_SCENARIO=sim/director.jsonl \
 | --- | --- |
 | `SIM_SHOTS` | `ms:path,ms:path`; ascending times, exit after the last shot. |
 | `SIM_TAPS` | `ms@x,y;ms@x,y`; a 120 ms press at each time. |
-| `SIM_CMDS` | `ms:command;ms:command`; serial commands, including `clawd peek <x>`, `liveliness <1-5>`, `attention_anim <seconds>`, `pace_marker <0|1>`, `reset_time <0-2>`, `screensaver <minutes>`, `tap_face <0|1>`, `display_sleep <0-2>`, `quiet_hours <begin> <end>` (the minutes of `qs`/`qe`) and `ota_ui <0-100|confirm|off>` (the firmware-update screen and its question). `pwr`, `prompt`, `stop`, `alert`, and `link` inject their corresponding input. |
+| `SIM_CMDS` | `ms:command;ms:command`; serial commands, including `clawd peek <x>`, `liveliness <1-5>`, `attention_anim <seconds>`, `pace_marker <0|1>`, `reset_time <0-2>`, `screensaver <minutes>`, `tap_face <0|1>`, `display_sleep <0-2>`, `quiet_hours <begin> <end>` (the minutes of `qs`/`qe`) and `ota_ui <0-100|confirm|off>` (the firmware-update screen and its question). `sleep_screen <seconds>` turns on the sleep screen (`docs/sleep-screen.md`; off by default here) and `motion` moves the board. `pwr`, `prompt`, `stop`, `alert`, and `link` inject their corresponding input. |
 | `SIM_MINIMAL=1` | Set the simulator's `BoardCaps.minimal_ui` at startup to preview a minimal-display board. |
 | `SIM_MONO=1` | Set `BoardCaps.mono_panel` to preview a 1-bit panel (the e-paper): the window and screenshots show each pixel as the panel prints it (`hal/mono_panel.h`), black ink on white paper, and brightness doesn't dim it. The ePaper-1.54 is a 200×200 build with `SIM_MINIMAL=1 SIM_MONO=1 SIM_NO_TOUCH=1 SIM_BUTTONS=1` (the sim grid's `epaper` cell). |
 | `SIM_BUTTONS=1` | Play a board with BOOT only (`BoardCaps.button_count = 1`); `N` does nothing. |
@@ -125,6 +125,7 @@ SDL_VIDEODRIVER=dummy SIM_FAST=1 SIM_SCENARIO=sim/director.jsonl \
 | `SIM_TURNS=<mask>` | Play a board that turns its picture: bit n = turn n (`15` all four, `3` the CYD 2.8's portrait and landscape). The `rotation [auto|0-3]` serial command then turns it live, resizing and rebuilding the UI as the board would; unsupported values are refused. |
 | `SIM_NO_TOUCH=1` | Play a board without a touchscreen: `B` (BOOT) dismisses an active alert before it does anything else. |
 | `SIM_NO_PWR=1` | Play a board without a PWR button (like the LCD-4): `P` does nothing and the pairing hint offers the touch-hold gesture. |
+| `SIM_RTC=<epoch>` | The board clock's local time at start (seconds since 1970, as `t`; 0: no clock), instead of the computer's. A scenario's `t` replaces it. |
 | `SIM_WIFI_ONLY=1` | Start as a board with Bluetooth off (`docs/wifi-source.md`): its waiting screen; the pairing hold opens the Wi-Fi setup screen. |
 | `SIM_WIFI_SETUP=<note>` | Start on the Wi-Fi setup screen, with that note as its heading (empty: the usual one). |
 | `SIM_NO_BATTERY=1` | Start on USB power with no battery fitted (same as pressing `U`). |

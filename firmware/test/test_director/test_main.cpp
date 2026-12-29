@@ -132,7 +132,7 @@ static void fuzz(uint32_t seed, uint32_t total_ms, bool has_big) {
         t += gap;
         UsageData d = live_payload();
         SignalsUpdate sig = no_signal();
-        switch (fz_next() % 18) {
+        switch (fz_next() % 19) {
         case 0: case 1:  world.activity = (int)fz_range(0, 3); break;
         case 2:          world.activity = 3; break;
         case 3: case 4:  sig.event_fired = true; sig.event = "psb"[fz_next() % 3]; sig.event_seq = ++es; break;
@@ -164,6 +164,13 @@ static void fuzz(uint32_t seed, uint32_t total_ms, bool has_big) {
             performer_destroy();
             director_relayout();
             check_one_clawd();
+            continue;
+        case 17:                                  // the sleep screen, up for a while
+            for (int i = (int)fz_range(1, 600); i > 0; i--) {
+                if (director_sleep(true) && fake_on_screen().big) broke = true;
+                run_for(TICK_MS);
+            }
+            director_sleep(false);
             continue;
         default:         break;                   // a quiet stretch
         }
@@ -441,6 +448,52 @@ static void test_fuzz_one_clawd_at_every_attention_animation(void) {
     assert_one_clawd();
 }
 
+// The sleep screen covers the meters: from any beat he goes home first, and
+// then neither the screensaver nor a show starts until it is off.
+static void test_sleep_waits_for_home_and_holds_him_there(void) {
+    static const char* const FROM[] = { "home", "show", "screensaver", "peek", "lurk" };
+    for (const char* from : FROM) {
+        fresh_director();
+        TEST_ASSERT_TRUE_MESSAGE(director_debug(from), from);
+        run_for(4000);
+        bool asleep = false;
+        for (int i = 0; i < 3000 && !asleep; i++) {
+            asleep = director_sleep(true);
+            if (!asleep) run_for(TICK_MS);
+        }
+        TEST_ASSERT_TRUE_MESSAGE(asleep, from);
+        TEST_ASSERT_FALSE_MESSAGE(fake_on_screen().face || fake_on_screen().performer, from);
+        TEST_ASSERT_FALSE_MESSAGE(mascot_out(), from);
+        TEST_ASSERT_FALSE_MESSAGE(director_debug("screensaver"), "started a beat behind it");
+        TEST_ASSERT_FALSE_MESSAGE(face_during(60 * 1000), "the screensaver came up behind it");
+        TEST_ASSERT_EQUAL_STRING("home", director_beat_name());
+        TEST_ASSERT_TRUE_MESSAGE(mascot_seated(), "he wandered off behind it");
+        TEST_ASSERT_FALSE(fake_corner_autonomy());
+        director_sleep(false);
+        TEST_ASSERT_TRUE(fake_corner_autonomy());
+        run_for(5000);                            // its quiet time starts over
+        TEST_ASSERT_EQUAL_STRING("home", director_beat_name());
+        run_for(15 * 1000);
+        TEST_ASSERT_EQUAL_STRING("screensaver", director_beat_name());
+    }
+    assert_one_clawd();
+}
+
+static void test_an_alert_comes_before_sleep(void) {
+    fresh_director();
+    director_alert("needs you");
+    run_for(2000);
+    TEST_ASSERT_FALSE(director_sleep(true));
+    director_alert_clear();
+    bool asleep = false;
+    for (int i = 0; i < 2000 && !asleep; i++) { run_for(TICK_MS); asleep = director_sleep(true); }
+    TEST_ASSERT_TRUE(asleep);
+    director_alert("needs you");                  // one that comes during it still shows
+    TEST_ASSERT_EQUAL_STRING("attention", director_beat_name());
+    director_sleep(false);
+    assert_one_clawd();
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_screensaver_calm_dip_keeps_one_clawd);
@@ -462,5 +515,7 @@ int main(int, char**) {
     RUN_TEST(test_longer_screensaver_waits_longer);
     RUN_TEST(test_tap_face_off_mid_peek_hop);
     RUN_TEST(test_screensaver_off_during_attention_from_the_screensaver);
+    RUN_TEST(test_sleep_waits_for_home_and_holds_him_there);
+    RUN_TEST(test_an_alert_comes_before_sleep);
     return UNITY_END();
 }

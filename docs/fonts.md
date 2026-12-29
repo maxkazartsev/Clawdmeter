@@ -22,6 +22,11 @@ lv_font_conv --font assets/TiemposText-400-Regular.otf \
   --size 44 --format lvgl --bpp 4 --no-compress \
   -o firmware/src/font_tiempos_44.c --lv-include "lvgl.h"
 
+# The sleep screen's clock: digits and ":" only.
+lv_font_conv --font assets/TiemposText-400-Regular.otf -r 0x30-0x3A \
+  --size 136 --format lvgl --bpp 4 --no-compress \
+  -o firmware/src/font_tiempos_136.c --lv-include "lvgl.h"
+
 for size in 48 28 24 20 18 16 14 12; do
   lv_font_conv --font assets/StyreneB-Regular.otf -r 0x20-0x7E \
     --size "$size" --format lvgl --bpp 4 --no-compress \

@@ -1,4 +1,5 @@
 #include "../../hal/imu_hal.h"
+#include "../../sleep_model.h"
 #include "board.h"
 #include <Arduino.h>
 #include <Wire.h>
@@ -16,6 +17,8 @@ static uint32_t candidate_since    = 0;
 static uint32_t last_poll_ms       = 0;
 static bool     imu_ok             = false;
 static float    accel_scale        = 0;      // g per LSB, set by configAccel()
+static MotionDetector motion = {};
+static bool     moved              = false;
 
 static uint8_t accel_to_rotation(float ax, float ay) {
     float abs_ax = fabsf(ax);
@@ -67,6 +70,7 @@ void imu_hal_tick(void) {
     if (!imu.readAccelRaw(rx, ry, rz)) return;
     float ax = rx * accel_scale;  // g
     float ay = ry * accel_scale;
+    if (motion_detect(&motion, ax, ay, rz * accel_scale)) moved = true;
 
     uint8_t target = accel_to_rotation(ax, ay);
     if (target == 255 || target == current_rotation) {
@@ -83,3 +87,9 @@ void imu_hal_tick(void) {
 }
 
 uint8_t imu_hal_rotation_quadrant(void) { return current_rotation; }
+
+bool imu_hal_take_motion(void) {
+    const bool m = moved;
+    moved = false;
+    return m;
+}

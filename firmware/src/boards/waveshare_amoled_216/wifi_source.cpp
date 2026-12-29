@@ -2,6 +2,7 @@
 // code, so PlatformIO links the Wi-Fi libraries for this board only.
 #include "../../wifi_source.h"
 #include "../../wifi_payload.h"
+#include "../../sleep_model.h"
 #include <Arduino.h>
 #include <DNSServer.h>
 #include <HTTPClient.h>
@@ -10,6 +11,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <esp_sntp.h>
 #include <memory>
 
 #if __has_include("../../secrets.h")
@@ -38,6 +40,9 @@
 #endif
 #ifndef CLAWD_USAGE_URL
 #define CLAWD_USAGE_URL ""
+#endif
+#ifndef CLAWD_TIMEZONE
+#define CLAWD_TIMEZONE ""
 #endif
 #ifndef CLAWD_BLUETOOTH
 #define CLAWD_BLUETOOTH 1
@@ -69,6 +74,7 @@ struct WifiConfig {
     WifiNetwork net[MAX_NETWORKS];   // both without gaps, `added` first: the order to try them in
     int  nets;
     char url[256];
+    char tz[48];   // POSIX form, "" = the network doesn't set the clock
     bool ble_off;
 };
 static WifiConfig cfg = {};   // config_load() fills it before the network task starts, then only that task uses the networks
@@ -187,6 +193,7 @@ static void config_load(void) {
     if (CLAWD_WIFI_SSID[0]) {
         uint32_t seed = fnv1a(fnv1a(fnv1a(2166136261u, CLAWD_WIFI_SSID), CLAWD_WIFI_PASS), CLAWD_USAGE_URL);
         if (!CLAWD_BLUETOOTH) seed = fnv1a(seed, "ble_off");
+        if (CLAWD_TIMEZONE[0]) seed = fnv1a(fnv1a(seed, "tz"), CLAWD_TIMEZONE);
         for (int i = 1; i < SEEDED_NETWORKS; i++)
             if (SSIDS[i][0]) seed = fnv1a(fnv1a(fnv1a(seed, SSID_KEYS[i]), SSIDS[i]), PASSES[i]);
         if (!prefs.isKey("seed") || prefs.getUInt("seed") != seed) {
@@ -195,6 +202,7 @@ static void config_load(void) {
                 prefs.putString(PASS_KEYS[i], PASSES[i]);
             }
             prefs.putString("url", CLAWD_USAGE_URL);
+            prefs.putString("tz", CLAWD_TIMEZONE);
             prefs.putBool("ble_off", !CLAWD_BLUETOOTH);
             prefs.putUInt("seed", seed);
             Serial.println("Wi-Fi: settings from secrets.h saved to NVS");
@@ -207,6 +215,7 @@ static void config_load(void) {
     for (int i = 0; i < ADDED_NETWORKS; i++) cfg.added[i] = network_load(prefs, ADDED_SSID_KEYS[i], ADDED_PASS_KEYS[i]);
     networks_merge();
     if (prefs.isKey("url"))  prefs.getString("url", cfg.url, sizeof(cfg.url));
+    if (prefs.isKey("tz"))   prefs.getString("tz", cfg.tz, sizeof(cfg.tz));
     if (prefs.isKey("ble_off")) cfg.ble_off = prefs.getBool("ble_off");
     // getString() leaves a value that doesn't fit empty.
     if (!cfg.url[0] && prefs.isKey("url") && prefs.getString("url").length() >= sizeof(cfg.url))
@@ -576,6 +585,27 @@ static uint32_t setup_run(bool by_hand) {
     }
 }
 
+// ---- Clock ----
+
+static volatile bool clock_synced = false;
+
+// Once online: SNTP then keeps the system time right by itself, every hour.
+static void clock_start(void) {
+    static bool started = false;
+    if (started || !cfg.tz[0]) return;
+    started = true;
+    sntp_set_time_sync_notification_cb([](struct timeval*) { clock_synced = true; });
+    configTzTime(cfg.tz, "pool.ntp.org", "time.google.com");
+}
+
+long wifi_source_clock(void) {
+    if (!clock_synced) return 0;
+    const time_t t = time(nullptr);
+    struct tm c;
+    localtime_r(&t, &c);
+    return sleep_civil_epoch(c.tm_year + 1900, c.tm_mon + 1, c.tm_mday, c.tm_hour, c.tm_min, c.tm_sec);
+}
+
 static void net_task(void*) {
     WiFi.persistent(false);   // the credentials live in NVS_NAMESPACE only
     WiFi.setHostname("clawdmeter");
@@ -617,6 +647,7 @@ static void net_task(void*) {
                 strlcpy(r.ip, WiFi.localIP().toString().c_str(), sizeof(r.ip));
                 report_set(r);
                 poll_wait = 0;   // joined: poll now
+                clock_start();
                 setup_after = SETUP_AFTER_LOST_MS;
                 setup_wakes = true;
                 note[0] = '\0';

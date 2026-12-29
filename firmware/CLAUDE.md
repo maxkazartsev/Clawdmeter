@@ -41,6 +41,10 @@ pins and hardware gotchas, which loads when you work in that folder.
   it is dark is decided by the pure rules in `display_sleep.cpp` (the idle
   timeout on battery, plus the app's `ds`: quiet hours counted down from
   `qs`/`qe`, or the BLE link gone for a while). Timings are in `idle_cfg.h`.
+- **Sleep screen** (AMOLED-2.16 only, `BOARD_HAS_SLEEP_SCREEN`):
+  `sleep_screen.cpp`, an LVGL screen of its own with a clock and a sleeping
+  Clawd after 5 min without a touch, press or motion; pure rules in
+  `sleep_model.cpp`, local time in `wall_clock.cpp`. `docs/sleep-screen.md`.
 - **Meters**: `ui.cpp` draws only the meters, where `layout.cpp` says.
   `layout_compute()` derives every position and font from `BoardCaps`'
   width, height and `round_panel`: the largest of four tuned designs that

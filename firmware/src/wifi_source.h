@@ -27,6 +27,10 @@ struct WifiSetup {
 void wifi_source_setup_toggle(void);
 uint32_t wifi_source_setup(WifiSetup* out);   // 0 = closed, else changes whenever `out` does
 
+// Local wall-clock time from the network (hal/rtc_hal.h's form); 0 until it is
+// known, or without a time zone (CLAWD_TIMEZONE).
+long wifi_source_clock(void);
+
 void wifi_source_init(void);          // setup(), after ble_init(); does nothing without saved credentials
 void wifi_source_tick(void);          // loop(): logs what the network task reports
 // loop(): a sample not taken yet and fetched less than `max_age_ms` ago, the age
