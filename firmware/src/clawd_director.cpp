@@ -710,7 +710,7 @@ bool director_sleep(bool on) {
         if (beat == B_HOME && mascot_out()) mascot_hurry_home();   // ...and one under way ends
     }
     resume_screensaver = false;
-    if (beat == B_HOME) return true;
+    if (beat == B_HOME) return !mascot_out();
     to_meters(false);         // no-op on the way there already
     return false;
 }
@@ -747,6 +747,7 @@ bool director_debug(const char* name) {
     }
     if (strcmp(name, "attention") == 0)   { director_alert("Clawdmeter test alert"); return true; }
     if (minimal) return true;             // nothing else exists in minimal mode
+    if (held) return false;               // the sleep screen is up
     if (strcmp(name, "joy") == 0) {
         joy_pending = true;
         joy_at = now_ms();

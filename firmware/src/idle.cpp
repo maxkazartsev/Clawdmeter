@@ -20,6 +20,8 @@ static uint32_t last_activity_ms = 0;   // any sign of you (idle_note_activity i
 static uint32_t last_input_ms    = 0;   // a touch or a press on the device itself
 static uint32_t last_stir_ms     = 0;   // either of them, or the board moved
 static const char* stirred_by    = "event";
+static bool     motion_woke      = false;   // motion took the sleep screen down
+static uint32_t motion_woke_ms   = 0;
 static uint32_t fade_started_ms  = 0;
 static uint32_t fade_last_step_ms = 0;
 static uint8_t  fade_from = DISPLAY_DEFAULT_BRIGHTNESS;
@@ -109,6 +111,12 @@ bool idle_consume_wake_press(void) {
     return state == STATE_FADING_IN;
 }
 
+bool idle_consume_wake_release(void) {
+    const bool pushed_it_awake = motion_woke && millis() - motion_woke_ms < PRESS_LENGTH_MS;
+    motion_woke = false;
+    return idle_consume_wake_press() || pushed_it_awake;
+}
+
 bool idle_is_asleep(void) {
     return state == STATE_ASLEEP || state == STATE_FADING_OUT;
 }
@@ -134,7 +142,13 @@ void idle_tick(void) {
     if (imu_hal_take_motion()) {
         last_stir_ms = now;
         stirred_by = "motion";
+        if (resting || blank) {
+            motion_woke = true;
+            motion_woke_ms = now;
+        }
     }
+    // Months undisturbed: keep it from wrapping into "just now".
+    if (now - last_stir_ms > 0x80000000UL) last_stir_ms += 0x40000000UL;
 
     // While on USB power (if configured) the idle timeout doesn't run: USB-in
     // counts as continuous activity, so unplugging starts it afresh.

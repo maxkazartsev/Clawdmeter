@@ -28,6 +28,9 @@ void idle_set_awake_brightness(uint8_t level);
 // button's normal action). Returns false when already awake — also notes the
 // activity, so callers don't need a separate idle_note_activity() call.
 bool idle_consume_wake_press(void);
+// The same for a button that reports on release: pushing it may have moved the
+// board first, and that motion already took the sleep screen down.
+bool idle_consume_wake_release(void);
 
 // Touch should NOT count as activity (avoids accidental wakes from pets,
 // sleeves, etc.). Callers use this to silently drop touch events while the

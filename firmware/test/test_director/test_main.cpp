@@ -132,7 +132,7 @@ static void fuzz(uint32_t seed, uint32_t total_ms, bool has_big) {
         t += gap;
         UsageData d = live_payload();
         SignalsUpdate sig = no_signal();
-        switch (fz_next() % 18) {
+        switch (fz_next() % 19) {
         case 0: case 1:  world.activity = (int)fz_range(0, 3); break;
         case 2:          world.activity = 3; break;
         case 3: case 4:  sig.event_fired = true; sig.event = "psb"[fz_next() % 3]; sig.event_seq = ++es; break;
@@ -164,6 +164,13 @@ static void fuzz(uint32_t seed, uint32_t total_ms, bool has_big) {
             performer_destroy();
             director_relayout();
             check_one_clawd();
+            continue;
+        case 17:                                  // the sleep screen, up for a while
+            for (int i = (int)fz_range(1, 600); i > 0; i--) {
+                if (director_sleep(true) && fake_on_screen().big) broke = true;
+                run_for(TICK_MS);
+            }
+            director_sleep(false);
             continue;
         default:         break;                   // a quiet stretch
         }
@@ -456,6 +463,8 @@ static void test_sleep_waits_for_home_and_holds_him_there(void) {
         }
         TEST_ASSERT_TRUE_MESSAGE(asleep, from);
         TEST_ASSERT_FALSE_MESSAGE(fake_on_screen().face || fake_on_screen().performer, from);
+        TEST_ASSERT_FALSE_MESSAGE(mascot_out(), from);
+        TEST_ASSERT_FALSE_MESSAGE(director_debug("screensaver"), "started a beat behind it");
         TEST_ASSERT_FALSE_MESSAGE(face_during(60 * 1000), "the screensaver came up behind it");
         TEST_ASSERT_EQUAL_STRING("home", director_beat_name());
         TEST_ASSERT_TRUE_MESSAGE(mascot_seated(), "he wandered off behind it");

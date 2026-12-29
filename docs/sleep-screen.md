@@ -10,13 +10,19 @@ usage. AMOLED-2.16 (S3) only, and the simulator.
 ## What wakes it
 
 - **A touch or a button.** The press only wakes the screen: it doesn't also
-  press what is behind it.
+  press what is behind it. Holding PWR to pair (or for the Wi-Fi setup) still
+  works, and the screen lights up while you hold.
 - **Motion**: picking the board up or tilting it by about 3 degrees.
 - **A prompt or an alert** from the desktop app.
 
 The meters come back as they were, with Clawd in his seat. Usage keeps being
 read all along. An alert that is up holds the sleep screen off, and so does
-the firmware-update screen.
+the firmware-update screen. The Wi-Fi setup screen can be covered by it, and
+comes back when a phone joins or a network is picked.
+
+The app's Screensaver setting is separate. After 10 or 30 minutes (10 is the
+default) his face never gets its turn on this board, as the sleep screen comes
+first; at 2 minutes it does. Off doesn't turn the sleep screen off.
 
 On battery the panel still goes fully dark after 30 minutes
 (`IDLE_TIMEOUT_MS`), and so does display sleep (`ds`). From there a touch or a
@@ -26,14 +32,17 @@ button lights it, not motion, so a board in a bag stays dark.
 
 `wall_clock.cpp` keeps local time from the first of these that has it:
 
-1. the desktop app's clock (`t`, or `lt` while its clock is off), which also
-   sets 12 or 24 hours;
+1. the desktop app's time, which also sets 12 or 24 hours (24 without it,
+   and after a restart until the app writes). The app sends it (`t`, or `lt`)
+   only while its Clock or a reset time is on, which is not the default;
 2. network time over Wi-Fi, once `CLAWD_TIMEZONE` in `secrets.h` names the
    time zone ([wifi-source.md](wifi-source.md));
 3. the board's PCF85063, read at boot. The other two set it when it is 2 s or
    more off.
 
-With no time from any of them, the screen shows Clawd alone. The PCF85063
+With no time from any of them, the screen shows Clawd alone. With the board's
+own clock as the only source, nothing corrects its drift or a change to
+daylight saving time. The PCF85063
 reports when its oscillator has stopped, and such a time is not used.
 
 ## Settings

@@ -480,6 +480,7 @@ static void pair_tick(void) {
         pair_state = PAIR_PENDING;
         pair_long_seen_ms = millis();
         (void)power_hal_pwr_released();  // drain any stale release edge
+        (void)idle_consume_wake_press(); // light the screen: the rest of the hold does something
         Serial.println("PWR long-press: hold to ~3s then release to pair");
         return;
     }
@@ -761,7 +762,7 @@ void loop() {
         }
 
         if (power_hal_pwr_pressed()) {
-            if (!idle_consume_wake_press() && !ota_button_press() && !ota_ui_visible()) {
+            if (!idle_consume_wake_release() && !ota_button_press() && !ota_ui_visible()) {
                 // Counts as you being here. On a touchless board whose only
                 // button this is, it dismisses an active alert first; else it
                 // runs its action, once (the press registers on release).
@@ -829,7 +830,8 @@ void loop() {
         WifiSetup setup;
         const uint32_t rev = wifi_source_setup(&setup);
         if (rev != shown) {
-            if (!shown && setup.wake) idle_note_activity();
+            // A change while it is open comes from a phone using it.
+            if (shown ? rev != 0 : setup.wake) idle_note_activity();
             shown = rev;
             ui_set_wifi_setup(rev ? &setup : nullptr);
             if (rev) Serial.printf("Wi-Fi setup: join \"%s\", then http://192.168.4.1 %s\n", setup.ap, setup.note);
