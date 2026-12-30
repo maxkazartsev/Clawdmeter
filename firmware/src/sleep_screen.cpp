@@ -10,7 +10,6 @@
 #include "minimal_mode.h"
 #include "ota_ui.h"
 #include "sleep_model.h"
-#include "theme.h"
 #include "wall_clock.h"
 #include <Arduino.h>
 #include <lvgl.h>
@@ -33,7 +32,11 @@ LV_FONT_DECLARE(font_styrene_28);
 #define TICK_MS      60     // slow movements: no need for more
 #define MIN_SIDE     400
 
-// Shares of the palette's colours; the panel is dimmed on top (idle_cfg.h).
+// The clock, the date and the z's: light whatever the meters' palette, whose
+// text can be near-black, as the background here is always black.
+#define LIGHT        lv_color_hex(0xFAF9F5)
+
+// Shares of these colours; the panel is dimmed on top (idle_cfg.h).
 #define CLOCK_OPA    LV_OPA_50
 #define DATE_OPA     LV_OPA_40
 #define CLAWD_OPA    LV_OPA_60
@@ -120,7 +123,7 @@ static void draw_z(lv_event_t* e) {
     const lv_opa_t opa = (lv_opa_t)(uintptr_t)lv_obj_get_user_data(o);
     if (!opa) return;
     lv_layer_t* layer = lv_event_get_layer(e);
-    const lv_color_t c = lv_color_mix(dimmed(THEME_TEXT, Z_OPA), lv_color_black(), opa);
+    const lv_color_t c = lv_color_mix(dimmed(LIGHT, Z_OPA), lv_color_black(), opa);
     fill(layer, c, LV_OPA_COVER, b.x1, b.y1, b.x1 + Z_CELLS * u - 1, b.y1 + u - 1);
     for (int i = 1; i < Z_CELLS - 1; i++)
         fill(layer, c, LV_OPA_COVER, b.x1 + (Z_CELLS - 1 - i) * u, b.y1 + i * u,
@@ -140,7 +143,7 @@ static lv_obj_t* plain(lv_obj_t* parent, int w, int h, lv_event_cb_t draw) {
 static lv_obj_t* label(const lv_font_t* font, lv_opa_t share) {
     lv_obj_t* l = lv_label_create(screen);
     lv_obj_set_style_text_font(l, font, 0);
-    lv_obj_set_style_text_color(l, dimmed(THEME_TEXT, share), 0);
+    lv_obj_set_style_text_color(l, dimmed(LIGHT, share), 0);
     lv_label_set_text(l, "");
     return l;
 }
