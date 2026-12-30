@@ -829,12 +829,14 @@ void loop() {
         wifi_source_take(&usage, app_fed ? app_age : WIFI_SAMPLE_FRESH_MS)) on_usage();
     ui_set_wifi_feeding(wifi_source_has_fed());
     {
-        static uint32_t shown = 0;
+        static uint32_t shown = 0, uses_seen = 0;
         WifiSetup setup;
         const uint32_t rev = wifi_source_setup(&setup);
+        const uint32_t uses = wifi_source_setup_uses();
+        if (uses != uses_seen) idle_note_activity();   // someone with a phone, whether or not the text changes
+        uses_seen = uses;
         if (rev != shown) {
-            // A change while it is open comes from a phone using it.
-            if (shown ? rev != 0 : setup.wake) idle_note_activity();
+            if (!shown && setup.wake) idle_note_activity();
             shown = rev;
             ui_set_wifi_setup(rev ? &setup : nullptr);
             if (rev) Serial.printf("Wi-Fi setup: join \"%s\", then http://192.168.4.1 %s\n", setup.ap, setup.note);

@@ -26,6 +26,9 @@ struct WifiSetup {
 };
 void wifi_source_setup_toggle(void);
 uint32_t wifi_source_setup(WifiSetup* out);   // 0 = closed, else changes whenever `out` does
+// Counts what phones do with it: one joins the board's network, opens the page
+// or sends it. Not the requests phones make by themselves to test a network.
+uint32_t wifi_source_setup_uses(void);
 
 // Local wall-clock time from the network (hal/rtc_hal.h's form); 0 until it is
 // known, or without a time zone (CLAWD_TIMEZONE).

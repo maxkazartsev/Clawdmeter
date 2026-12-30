@@ -18,7 +18,7 @@ usage. AMOLED-2.16 (S3) only, and the simulator.
 The meters come back as they were, with Clawd in his seat. Usage keeps being
 read all along. An alert that is up holds the sleep screen off, and so does
 the firmware-update screen. The Wi-Fi setup screen can be covered by it, and
-comes back when a phone joins or a network is picked.
+comes back when a phone joins, or opens or sends the page.
 
 The app's Screensaver setting is separate. After 10 or 30 minutes (10 is the
 default) his face never gets its turn on this board, as the sleep screen comes
