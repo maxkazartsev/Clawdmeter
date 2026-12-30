@@ -45,6 +45,12 @@ pins and hardware gotchas, which loads when you work in that folder.
   `sleep_screen.cpp`, an LVGL screen of its own with a clock and a sleeping
   Clawd after 5 min without a touch, press or motion; pure rules in
   `sleep_model.cpp`, local time in `wall_clock.cpp`. `docs/sleep-screen.md`.
+- **Voice** (AMOLED-2.16 only, `BOARD_HAS_VOICE`, with Bluetooth off): holding
+  the primary button records a question, `voice_net.cpp` in the board folder
+  posts it to the usage server, `voice.cpp` shows the answer on
+  `lv_layer_top` (no Clawd) and `speech.cpp` there reads it aloud through
+  `chime.cpp`. Pure rules in `voice_model.cpp` and
+  `voice_audio.cpp`. `docs/voice.md`.
 - **Meters**: `ui.cpp` draws only the meters, where `layout.cpp` says.
   `layout_compute()` derives every position and font from `BoardCaps`'
   width, height and `round_panel`: the largest of four tuned designs that

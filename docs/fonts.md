@@ -47,6 +47,15 @@ for size in 32 24 18; do
     --size "$size" --format lvgl --bpp 4 --no-compress \
     -o "firmware/src/font_mono_${size}.c" --lv-include "lvgl.h"
 done
+
+# The voice screen: Latin and Cyrillic. assets/Inter-Regular-subset.ttf is
+# Google Fonts' Inter at weight 400, optical size 20, cut to this range.
+for size in 28 20; do
+  lv_font_conv --font assets/Inter-Regular-subset.ttf \
+    -r 0x20-0x7E,0xA1-0x17F,0x400-0x45F,0x490,0x491,0x2013,0x2014,0x2018,0x2019,0x201C-0x201E,0x2022,0x2026,0x20AC,0x2116,0x2212 \
+    --size "$size" --format lvgl --bpp 4 --no-compress \
+    -o "firmware/src/font_inter_${size}.c" --lv-include "lvgl.h"
+done
 ```
 
 For the subset fonts (Styrene 32, Tiempos 44), also add a line under the

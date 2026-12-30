@@ -236,6 +236,7 @@ void ui_set_alert_text(const char*) {}
 bool idle_is_asleep(void) { return world.asleep; }
 void idle_note_activity(void) {}
 bool ota_ui_visible(void) { return false; }
+bool voice_visible(void) { return false; }
 bool minimal_mode(void) { return false; }
 int  usage_rate_base_group(void) { return RATE_ACTIVE; }
 int  signals_activity(void) { return world.activity; }

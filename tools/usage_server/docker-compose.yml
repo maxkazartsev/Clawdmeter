@@ -2,6 +2,14 @@
 # (docs/wifi-source.md). In .env next to this file:
 #   USAGE_KEY=<openssl rand -hex 24>
 #   PROXY_NETWORK=<the proxy's Docker network>
+# Voice questions (docs/voice.md) need about 1.2 GB more memory; to turn them on:
+#   COMPOSE_PROFILES=voice
+#   STT_URL=http://clawdmeter-stt:8790/
+#   VOICE_MODEL=sonnet                 optional: any `claude --model` name
+#   VOICE_ABOUT=The user is in Berlin.  optional: told to Claude with every question
+#   VOICE_SPEAKER=0                    optional: which of the ten voices, 0-9
+#   VOICE_SPEED=1.1                    optional
+#   TZ=Europe/Berlin                   optional: the date and time Claude is told
 name: clawdmeter
 services:
   clawdmeter-usage:
@@ -11,12 +19,35 @@ services:
     restart: unless-stopped
     environment:
       USAGE_KEY: ${USAGE_KEY:?}
+      STT_URL: ${STT_URL:-}
+      VOICE_MODEL: ${VOICE_MODEL:-}
+      VOICE_ABOUT: ${VOICE_ABOUT:-}
+      TZ: ${TZ:-UTC}
     volumes: [claude:/data]
-    networks: [proxy]
+    networks: [proxy, stt]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 768m
     pids_limit: 200
+    logging:
+      driver: json-file
+      options: {max-size: 1m, max-file: "2"}
+  clawdmeter-stt:
+    profiles: [voice]
+    build: stt
+    container_name: clawdmeter-stt
+    init: true
+    restart: unless-stopped
+    networks: [stt]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      VOICE_SPEAKER: ${VOICE_SPEAKER:-}
+      VOICE_SPEED: ${VOICE_SPEED:-}
+    mem_limit: 1600m
+    cpu_shares: 256   # gives way to whatever else the server runs
+    pids_limit: 100
     logging:
       driver: json-file
       options: {max-size: 1m, max-file: "2"}
@@ -26,3 +57,5 @@ networks:
   proxy:
     name: ${PROXY_NETWORK:?}
     external: true
+  stt:
+    internal: true   # the recognizer has no way out
