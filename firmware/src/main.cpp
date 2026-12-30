@@ -448,6 +448,8 @@ void setup() {
         board_caps().name, W, H, (unsigned long)millis());
 }
 
+__attribute__((weak)) bool power_hal_pwr_down(void) { return false; }
+
 static ble_state_t last_ble_state = BLE_STATE_INIT;
 static int shown_group = 0;   // mood group last logged
 
@@ -761,6 +763,7 @@ void loop() {
             }
         }
 
+        if (power_hal_pwr_down()) idle_note_pwr_down();
         if (power_hal_pwr_pressed()) {
             if (!idle_consume_wake_release() && !ota_button_press() && !ota_ui_visible()) {
                 // Counts as you being here. On a touchless board whose only

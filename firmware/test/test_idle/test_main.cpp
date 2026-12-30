@@ -12,6 +12,8 @@ void display_hal_set_brightness(uint8_t level) { panel = level; }
 bool power_hal_is_vbus_in(void) { return true; }
 bool ota_ui_visible(void) { return false; }
 
+extern bool moved;   // fake_motion.cpp
+
 static void run_for(uint32_t ms) {
     for (uint32_t t = 0; t < ms; t += 10) {
         fake_now_ms += 10;
@@ -63,11 +65,51 @@ static void test_a_press_on_the_sleep_screen_only_wakes(void) {
     TEST_ASSERT_TRUE(idle_consume_wake_press());
 }
 
+// Lifting the board takes the sleep screen down (sleep_screen_tick), then PWR is
+// tapped: a tap that began once the meters were back keeps its action.
+static void test_pwr_acts_after_motion_woke_the_meters(void) {
+    idle_set_resting(true);
+    run_for(500);
+    moved = true;
+    run_for(10);
+    idle_set_resting(false);
+    run_for(500);
+    idle_note_pwr_down();
+    run_for(100);
+    TEST_ASSERT_FALSE(idle_consume_wake_release());
+}
+
+// Pushing the button moved the board, and that woke it before the release.
+static void test_pwr_down_while_resting_only_wakes(void) {
+    idle_set_resting(true);
+    run_for(500);
+    idle_note_pwr_down();
+    idle_set_resting(false);
+    run_for(800);
+    TEST_ASSERT_TRUE(idle_consume_wake_release());
+    run_for(100);
+    idle_note_pwr_down();                           // the next press is its own
+    TEST_ASSERT_FALSE(idle_consume_wake_release());
+}
+
+// A board that reports only the release: the panel as it is then decides.
+static void test_pwr_without_a_down_edge(void) {
+    idle_set_resting(true);
+    run_for(500);
+    TEST_ASSERT_TRUE(idle_consume_wake_release());
+    idle_set_resting(false);
+    run_for(500);
+    TEST_ASSERT_FALSE(idle_consume_wake_release());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_a_press_while_awake_acts);
     RUN_TEST(test_a_press_in_the_loop_that_asks_for_black_only_wakes);
     RUN_TEST(test_a_press_during_the_fade_only_wakes);
     RUN_TEST(test_a_press_on_the_sleep_screen_only_wakes);
+    RUN_TEST(test_pwr_acts_after_motion_woke_the_meters);
+    RUN_TEST(test_pwr_down_while_resting_only_wakes);
+    RUN_TEST(test_pwr_without_a_down_edge);
     return UNITY_END();
 }

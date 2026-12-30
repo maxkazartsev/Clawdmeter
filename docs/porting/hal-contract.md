@@ -63,6 +63,10 @@ Also implement `power_hal_is_vbus_in()` for USB power status,
 `power_hal_pwr_released()` for a one-shot release event. The pairing gesture
 uses the long-press and release edges; a held level is not a substitute.
 
+`power_hal_pwr_down()`, the press edge, is optional: a weak default reports
+none. With it, a press that began on a dark or sleeping panel only wakes it,
+even if something else lit the panel before the release.
+
 ## `sound_hal.h`
 
 Implement `sound_hal_init()`, `sound_hal_tick()`, `sound_hal_chime()`,

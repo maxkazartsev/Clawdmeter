@@ -14,6 +14,10 @@ int  power_hal_battery_pct(void);  // 0..100, or -1 if no battery (see BoardCaps
 bool power_hal_is_charging(void);
 bool power_hal_is_vbus_in(void);   // USB cable present (true even without a battery)
 
+// Optional, edge-triggered: true once when PWR goes down, then clears. Without
+// it (the weak default in main.cpp) a press counts from its release.
+bool power_hal_pwr_down(void);
+
 // Edge-triggered: returns true once per PWR short-press, then clears.
 bool power_hal_pwr_pressed(void);
 
