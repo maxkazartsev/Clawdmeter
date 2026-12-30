@@ -6,6 +6,8 @@ up on the screen and is read aloud. Only the Waveshare ESP32-S3-Touch-AMOLED-2.1
 far, and only with [Bluetooth off](wifi-source.md#without-bluetooth), when
 that button has no keyboard to press.
 
+![The voice screen in the simulator: listening, then the answer](images/voice-sim.png)
+
 - Up to 30 seconds a question, in the 25 European languages the recognizer
   knows except Greek, which the screen's font lacks; it detects which. The
   press also wakes a sleeping board.

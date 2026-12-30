@@ -85,13 +85,15 @@ class Ask(Case):
         v.ask("three", now=1000 + 3 * voice.FORGET_AFTER)
         one, two, three = (c[0] for c in self.claude.calls)
         self.assertEqual(option(two, "--resume"), option(one, "--session-id"))
-        self.assertNotEqual(option(three, "--session-id"), option(one, "--session-id"))
+        self.assertIn("--fork-session", two)   # one given up on stays out of the conversation
+        self.assertNotIn("--resume", three)
+        self.assertEqual(len({option(c, "--session-id") for c in (one, two, three)}), 3)
 
     def test_lost_conversation_starts_over(self):
         v = self.make("one", {}, "two")
         v.ask("a", now=1)
         self.assertEqual(v.ask("b", now=2), "two")
-        self.assertIn("--session-id", self.claude.calls[2][0])
+        self.assertNotIn("--resume", self.claude.calls[2][0])
 
     def test_errors_reach_the_board(self):
         limit = {"is_error": True, "result": "You've hit your limit · resets 3pm"}
@@ -147,10 +149,34 @@ class Ask(Case):
             t.join(5)
         self.assertEqual(first[-1], {"error": "Another question came in"})
 
+    def test_the_newest_of_two_waiting_questions_wins(self):
+        v, older, newest = self.make(), [], []
+        with mock.patch.object(voice, "KEEP_ALIVE", 0.02):
+            v.busy.acquire()
+            threads = []
+            for out in (older, newest):
+                threads.append(threading.Thread(target=v.handle, args=(SPEECH, out.append)))
+                threads[-1].start()
+                while None not in out:
+                    time.sleep(0.005)
+            threads[0].join(5)
+            v.busy.release()
+            threads[1].join(5)
+        self.assertEqual([x for x in older if x], [{"error": "Another question came in"}])
+        self.assertEqual(newest[-1], {"answer": "An answer."})
+        self.assertFalse(v.busy.locked())
+
+    def test_a_question_replaced_while_recognized_never_reaches_claude(self):
+        v = self.make()
+        v.transcribe = lambda pcm, url: v.gone.set() or "How are you?"
+        self.assertEqual(self.sent(v)[-1], {"error": "Another question came in"})
+        self.assertEqual(self.claude.calls, [])
+
     def test_run_claude(self):
         code = "import sys; print(sys.stdin.read()[::-1]); sys.exit(3)"
         p = voice.run_claude([sys.executable, "-c", code], cwd=".", input="abc", timeout=20, gone=threading.Event())
         self.assertEqual((p.stdout.strip(), p.returncode), ("cba", 3))
+        voice.run_claude([sys.executable, "-c", "pass"], cwd=".", input="x" * 2000, timeout=20, gone=threading.Event())
         with self.assertRaises(subprocess.TimeoutExpired):
             voice.run_claude([sys.executable, "-c", "import time; time.sleep(30)"], cwd=".", input="",
                              timeout=0.3, gone=threading.Event())

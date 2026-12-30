@@ -52,13 +52,13 @@ VoiceNetState voice_net_state(void) {
     return getenv("SIM_VOICE_ERROR") ? VOICE_NET_FAILED : VOICE_NET_ANSWERED;
 }
 void voice_net_heard(char* out, size_t cap) {
-    voice_copy(out, cap, "Какая сегодня погода в Сан-Диего и что мне надеть на вечернюю прогулку?");
+    voice_copy(out, cap, "Какая сегодня погода в Берлине и что мне надеть на вечернюю прогулку?");
 }
 void voice_net_text(char* out, size_t cap) {
     const char* error = getenv("SIM_VOICE_ERROR");
     const char* answer = getenv("SIM_VOICE_ANSWER");
     voice_copy(out, cap, error ? error : answer ? answer :
-               "Сегодня вечером в Сан-Диего прохладно и облачно, 13–15 °C, возможен дождь. "
+               "Сегодня вечером в Берлине прохладно и облачно, 13–15 °C, возможен дождь. "
                "Наденьте свитер, непромокаемую куртку и закрытую обувь.");
 }
 const VoiceSpeech* voice_net_speech(void) {

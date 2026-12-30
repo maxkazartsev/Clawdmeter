@@ -12,6 +12,7 @@ The recording is never stored.
 """
 
 import array
+import contextlib
 import datetime as dt
 import http.client
 import json
@@ -33,6 +34,7 @@ MIN_BYTES = RATE * 2 * 3 // 10         # under 0.3 s nobody has said anything
 STT_TIMEOUT = 45
 CLAUDE_TIMEOUT = 90
 REPLACE_TIMEOUT = 20                   # how long a new question waits for the last one to wind up
+REPLACED = "Another question came in"
 KEEP_ALIVE = 4                         # seconds between blank lines
 FORGET_AFTER = 15 * 60                 # a question this long after the last starts a new conversation
 MAX_ANSWER = 900                       # characters; the board scrolls them
@@ -143,12 +145,15 @@ def run_claude(cmd, cwd, input, timeout, gone):
                          text=True, start_new_session=True)
     end = time.monotonic() + timeout
     try:
+        # Not through communicate(), which can lose it at its first timeout. A question fits a pipe.
+        with contextlib.suppress(BrokenPipeError), p.stdin:
+            p.stdin.write(input)
+        p.stdin = None
         while True:
             try:
-                out, err = p.communicate(input, timeout=0.2)
+                out, err = p.communicate(timeout=0.2)
                 return subprocess.CompletedProcess(cmd, p.returncode, out, err)
             except subprocess.TimeoutExpired:
-                input = None   # sent: only the first call takes it
                 if gone.is_set() or time.monotonic() >= end:
                     raise
     finally:
@@ -218,11 +223,15 @@ class Voice:
         self.run = run
         self.synthesize = synthesize
         self.busy = threading.Lock()   # one question at a time: a small server, and one board
-        self.gone = threading.Event()  # nobody waits for the question being answered any more
+        self.gone = threading.Event()  # nobody waits for the question that has `busy` any more
+        self.lock = threading.Lock()   # for `newest`, and for replacing `gone`
+        self.newest = 0                # counts the questions that came in
         self.session = None
         self.last_at = 0.0
 
     def claude(self, text, session, resume):
+        """Claude's answer, as conversation `session`. It carries on `resume`, which stays as it
+        was: a question given up on is in nobody's conversation."""
         now = dt.datetime.now().astimezone()
         prompt = "%s\nIt is %s." % (PROMPT, now.strftime("%A, %d %B %Y, %H:%M %Z"))
         if self.about:
@@ -236,12 +245,14 @@ class Voice:
         cmd = [claude, "-p", "--output-format", "json", "--model", self.model,
                "--strict-mcp-config", "--settings", '{"disableAllHooks":true}', "--disable-slash-commands",
                "--tools", "WebSearch", "--allowedTools", "WebSearch", "--system-prompt", prompt,
-               "--resume" if resume else "--session-id", session]
+               "--session-id", session] + (["--resume", resume, "--fork-session"] if resume else [])
+        if self.gone.is_set():
+            raise VoiceError(REPLACED)
         try:
             # The question on stdin: it can't be taken for an option.
             p = self.run(cmd, cwd=self.run_dir, input=text, timeout=CLAUDE_TIMEOUT, gone=self.gone)
         except subprocess.TimeoutExpired:
-            raise VoiceError("Another question came in" if self.gone.is_set() else "Claude took too long") from None
+            raise VoiceError(REPLACED if self.gone.is_set() else "Claude took too long") from None
         except OSError as e:
             print("voice: claude: %s" % e, flush=True)
             raise VoiceError("Claude Code didn't start") from None
@@ -257,12 +268,12 @@ class Voice:
 
     def ask(self, text, now=None):
         now = time.time() if now is None else now
-        resume = self.session is not None and 0 <= now - self.last_at < FORGET_AFTER
-        session = self.session if resume else str(uuid.uuid4())
+        resume = self.session if 0 <= now - self.last_at < FORGET_AFTER else None
+        session = str(uuid.uuid4())
         answer = self.claude(text, session, resume)
         if answer is None and resume:   # that conversation is gone: start over
             session = str(uuid.uuid4())
-            answer = self.claude(text, session, False)
+            answer = self.claude(text, session, None)
         if answer is None:
             self.session = None
             raise VoiceError("Claude couldn't answer")
@@ -291,8 +302,9 @@ class Voice:
     def handle(self, pcm, send, send_bytes=None):
         """Answer one recording; `send` takes a dict, or None to keep the line alive.
         `send_bytes`, for a board that speaks, takes the ADPCM a {"speech": n} announced."""
-        if not self.take_over(send):
-            return send({"error": "Still busy with the last question"})
+        refused = self.take_over(send)
+        if refused:
+            return send({"error": refused})
         try:
             started = time.time()
             text = self.waiting(lambda: self.transcribe(pcm, self.stt_url), send)[:2000]
@@ -320,17 +332,25 @@ class Voice:
             self.busy.release()
 
     def take_over(self, send):
-        """Take `busy`, ending the question that has it: whoever asks again has given up on that one."""
-        end = time.monotonic() + REPLACE_TIMEOUT
-        while not self.busy.acquire(blocking=False):
+        """Take `busy`, ending the question that has it: whoever asks again has given up on that
+        one. Only the newest question gets it. None, or why not."""
+        with self.lock:
+            self.newest += 1
+            mine = self.newest
             self.gone.set()
-            if self.busy.acquire(timeout=min(KEEP_ALIVE, max(end - time.monotonic(), 0))):
-                break
+        end = time.monotonic() + REPLACE_TIMEOUT
+        while not self.busy.acquire(timeout=min(KEEP_ALIVE, max(end - time.monotonic(), 0))):
+            if self.newest != mine:
+                return REPLACED
             if time.monotonic() >= end:
-                return False
+                return "Still busy with the last question"
             send(None)
-        self.gone.clear()
-        return True
+        with self.lock:
+            if self.newest == mine:
+                self.gone = threading.Event()
+                return None
+        self.busy.release()
+        return REPLACED
 
     def waiting(self, work, send):
         """work() on a thread, with the connection kept alive meanwhile."""
