@@ -484,7 +484,7 @@ and character rules.
 
 | Button | Action |
 | --- | --- |
-| BOOT | By default, hold to send Space to the focused window, for Claude Code voice input. GPIO 0 on S3; GPIO 9 on C6. |
+| BOOT | By default, hold to send Space to the focused window, for Claude Code voice input. GPIO 0 on S3; GPIO 9 on C6. With Bluetooth off, on the AMOLED-2.16: hold to [ask Claude out loud](voice.md). |
 | Secondary, where fitted | By default, send Shift+Tab to the focused window. S3 2.16: GPIO 18; C6 2.16: GPIO 10; LCD-1.54: GPIO 5. |
 | PWR, where software-controlled | Short press: by default, brightness. Hold about 3 seconds and release: clear pairing. |
 

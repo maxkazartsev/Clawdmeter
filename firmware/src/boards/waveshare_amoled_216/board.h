@@ -46,10 +46,11 @@
 #define SND_I2S_BCLK         9
 #define SND_I2S_WS           45     // LRCK
 #define SND_I2S_DOUT         8      // ESP → ES8311 (speaker)
-#define SND_I2S_DIN          10     // ES8311 → ESP (mic; unused, set for STD mode)
+#define SND_I2S_DIN          10     // ES7210 → ESP (the microphones, mic.cpp)
 #define SND_PA_PIN           46     // power-amp enable, HIGH = on
 #define SND_SAMPLE_RATE      44100
 #define SND_ES8311_ADDR      0x18
+#define MIC_ES7210_ADDR      0x40   // two microphones, on the ES8311's I2S clocks
 
 // ---- Capability flags (compile-time; redundant with BoardCaps but lets
 // the linker dead-strip whole functions on boards that don't need them) ----

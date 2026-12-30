@@ -1,7 +1,7 @@
 """Voice questions for a Clawdmeter: speech in, Claude's answer out (docs/voice.md).
 
-The board POSTs raw 16 kHz mono 16-bit speech to /ask and reads lines of JSON
-back on the same connection: {"heard": "..."}, then {"answer": "..."} or
+The board POSTs 16 kHz mono speech to /ask, as IMA ADPCM or raw 16-bit samples,
+and reads lines of JSON back on the same connection: {"heard": "..."}, then {"answer": "..."} or
 {"error": "..."}; blank lines in between keep the connection alive. The speech
 goes to a local recognizer (stt/), the text to `claude -p`, which counts
 against your plan like any other message. Claude can search the web and
@@ -9,11 +9,13 @@ nothing else: no files, no commands, no MCP servers or claude.ai connectors.
 The recording is never stored.
 """
 
+import array
 import datetime as dt
 import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -37,8 +39,35 @@ The question comes from speech recognition: read misheard words by their sound, 
 You can search the web, and should when the answer depends on current facts. You can't do anything else, such as setting reminders or changing files; say so when asked."""
 
 
+ADPCM = "audio/x-ima-adpcm"
+STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
+         107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+         876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428,
+         4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350,
+         22385, 24623, 27086, 29794, 32767]
+MOVES = (-1, -1, -1, -1, 2, 4, 6, 8)
+
+
 class VoiceError(Exception):
     """Its text is shown on the board."""
+
+
+def adpcm_decode(data):
+    """voice_audio.cpp's adpcm_encode() undone, as little-endian 16-bit samples."""
+    out = array.array("h", bytes(4 * len(data)))
+    guess = index = at = 0
+    for byte in data:
+        for code in (byte & 15, byte >> 4):
+            step = STEPS[index]
+            change = (step >> 3) + (step if code & 4 else 0) + (step >> 1 if code & 2 else 0) \
+                + (step >> 2 if code & 1 else 0)
+            guess = max(-32768, guess - change) if code & 8 else min(32767, guess + change)
+            index = min(88, max(0, index + MOVES[code & 7]))
+            out[at] = guess
+            at += 1
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes()
 
 
 def transcribe(pcm, url):
@@ -180,7 +209,8 @@ def serve_ask(handler, voice):
         size = int(handler.headers.get("Content-Length", ""))
     except ValueError:
         return handler.answer(411, {"error": "length required"})
-    if size > MAX_BYTES or size < 0:
+    packed = handler.headers.get("Content-Type") == ADPCM
+    if size > (MAX_BYTES // 4 if packed else MAX_BYTES) or size < 0:
         handler.close_connection = True
         return handler.answer(413, {"error": "too long"})
     pcm = handler.rfile.read(size)
@@ -199,9 +229,10 @@ def serve_ask(handler, voice):
         handler.wfile.flush()
 
     try:
-        if size < MIN_BYTES:
+        pcm = adpcm_decode(pcm) if packed else pcm[:size & ~1]
+        if len(pcm) < MIN_BYTES:
             return send({"error": "Hold the button while you talk"})
-        voice.handle(pcm[:size & ~1], send)
+        voice.handle(pcm, send)
     except OSError:
         print("voice: the board hung up", flush=True)
 

@@ -125,6 +125,7 @@ function in your board folder only when it has something to report.
 | `info`                    | one JSON line: `{"env":"waveshare_amoled_18","ver":"v1.9.0","rev":"co5300_cst816","link":"ble"}`. `env` comes from `-DCLAWD_ENV` (set per env in `platformio.ini` from `${this.__env__}`), `ver` from `-DCLAWD_VERSION` (defaults to `dev`; CI sets `PLATFORMIO_BUILD_FLAGS='-DCLAWD_VERSION=\"vX.Y.Z\"'`), `rev` from `board_hal_rev()`. |
 | `clawd <beat>`            | starts a Clawd beat now, for `screenshot` QA without waiting for the situation: `show`, `screensaver`, `attention`, `joy`, `lurk` (a lurk trip, PSRAM boards), `peek [x]` (curious face), `home` (return home). Replies `{"clawd":"show","ok":true}`. See `docs/clawd-director.md`. |
 | `sleep_screen [seconds]`  | the sleep screen's state, after changing its quiet time when seconds are given (0 = never, until restart). See `docs/sleep-screen.md`. |
+| `voice [start\|stop\|close]` | the voice screen's state, after pressing or releasing its button. `mic [seconds]` dumps a recording. See `docs/voice.md`. |
 
 ## Layout and visual checks
 

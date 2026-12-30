@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 
 // Board-agnostic I2S chime engine, with an ES8311 codec or (es8311_addr 0)
 // a plain I2S amp. A board's sound.cpp fills in a
@@ -42,6 +43,11 @@ struct ChimeConfig {
 // Bring up I2S, and the ES8311 codec unless es8311_addr is 0. Returns true on success; false leaves the
 // engine inert (chime_play becomes a no-op). Wire/I2C must already be up.
 bool chime_init(const ChimeConfig& cfg);
+
+// Raw 16-bit stereo frames from the I2S data-in pin at `sample_rate`, for a
+// microphone converter that shares the codec's clocks (hal/mic_hal.h). Waits for `bytes`;
+// returns how many came. One task at a time, and not with `idle_off`.
+size_t chime_read(void* stereo, size_t bytes);
 
 // Queue one ding (non-blocking). No-op if not ready or already playing;
 // before the render is done, it plays when the render finishes.

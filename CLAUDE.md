@@ -16,7 +16,7 @@ writes them to the device over BLE.
   `daemon-parity.md` (the removed bash/Python daemons → the app).
 - `tools/`: asset converters, `ci/` (release and manifest scripts, with
   unittests), `usage_server/` (this Mac's usage for the Wi-Fi source,
-  `docs/wifi-source.md`), `packaging/`. `research/clawd-official/`: the official Clawd
+  `docs/wifi-source.md`; voice questions, `docs/voice.md`), `packaging/`. `research/clawd-official/`: the official Clawd
   animation archive.
 - `docs/simulator.md`: simulator manual; `docs/sim-grid.md`: every panel at
   once (`tools/simgrid/`).

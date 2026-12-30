@@ -290,6 +290,10 @@ bool chime_init(const ChimeConfig& c) {
     return true;
 }
 
+size_t chime_read(void* stereo, size_t bytes) {
+    return ready && !cfg.idle_off ? i2s.readBytes((char*)stereo, bytes) : 0;
+}
+
 void chime_play(void) {
     if (!ready) return;
     portENTER_CRITICAL(&state_lock);

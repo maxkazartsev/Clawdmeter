@@ -112,7 +112,8 @@ empty network name in `CLAWD_WIFI_SSID` clears the picked ones as well.
 never advertises, and the server is its only source. Everything the desktop
 app does over Bluetooth is gone with it: settings from the app, alerts and
 Clawd's reactions to hook events, the clock, the button shortcuts, firmware
-updates over Bluetooth. The setting is saved to NVS with the network. It is
+updates over Bluetooth. In exchange the left button can
+[ask Claude out loud](voice.md). The setting is saved to NVS with the network. It is
 ignored while the network name or the URL is empty, so the board always has a
 source. Set it back to 1 and flash over USB to get Bluetooth back; the pairing
 is kept.

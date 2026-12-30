@@ -1,5 +1,6 @@
 """python3 -m unittest discover -s tools/usage_server   (never runs claude or the recognizer)"""
 
+import array
 import json
 import subprocess
 import tempfile
@@ -131,6 +132,12 @@ class Screen(unittest.TestCase):
         self.assertTrue(s.endswith("слово\u2026"))
 
 
+class Adpcm(unittest.TestCase):
+    def test_the_boards_bytes(self):   # the same as test_voice/test_main.cpp's
+        got = array.array("h", voice.adpcm_decode(bytes([0x70, 0x77, 0x77, 0x47, 0xFF, 0xFF, 0x17, 0x8A])))
+        self.assertEqual(list(got), [0, 11, 41, 104, 240, 533, 1164, 1978, 336, -3184, -10732, -26912, 7775, 20061, 1440, -1945])
+
+
 class Http(Case):
     def start(self, v, key="secret"):
         server = us.make_server(us.Source(), 0, "127.0.0.1", key=key, voice=v)
@@ -147,6 +154,14 @@ class Http(Case):
         base = self.start(self.make("Хорошо."))
         self.assertEqual(self.post(base + "/ask?key=secret"), [{"heard": "How are you?"}, {"answer": "Хорошо."}])
         self.assertIn("error", self.post(base + "/ask?key=secret", b"\0" * 100)[0])
+
+    def test_adpcm_is_unpacked(self):
+        v = self.make()
+        v.transcribe = lambda pcm, url: "%d bytes" % len(pcm)
+        req = urllib.request.Request(self.start(v) + "/ask?key=secret", data=b"\0" * 8000,
+                                     headers={"Content-Type": voice.ADPCM})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(json.loads(r.readline()), {"heard": "32000 bytes"})
 
     def test_refused(self):
         base = self.start(self.make())

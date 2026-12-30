@@ -26,6 +26,7 @@
 #include "ota.h"
 #include "ota_ui.h"
 #include "sleep_screen.h"
+#include "voice.h"
 #include "wall_clock.h"
 #include "display_geometry.h"
 
@@ -171,9 +172,9 @@ static void send_screenshot() {
     lv_draw_buf_t draw_buf;
     lv_draw_buf_init(&draw_buf, w, h, LV_COLOR_FORMAT_RGB565, row_bytes, sbuf, buf_size);
 
-    // The update screen covers everything from the top layer, which a
-    // snapshot of the active screen leaves out.
-    lv_obj_t* shown = ota_ui_visible() ? lv_layer_top() : lv_screen_active();
+    // The update and voice screens cover everything from the top layer, which
+    // a snapshot of the active screen leaves out.
+    lv_obj_t* shown = ota_ui_visible() || voice_visible() ? lv_layer_top() : lv_screen_active();
     lv_result_t res = lv_snapshot_take_to_draw_buf(shown, LV_COLOR_FORMAT_RGB565, &draw_buf);
     if (res != LV_RESULT_OK) {
         heap_caps_free(sbuf);
@@ -222,6 +223,7 @@ static void check_serial_cmd() {
                     Serial.println("usage: chime [<gain 0..1> [<volume 0..100>]]");
                 }
             }
+            else if (voice_debug(cmd_buf)) {}   // `voice [start|stop|close]`, `mic [seconds]`
             else if (strcmp(cmd_buf, "info") == 0)  send_info();
             else if (strcmp(cmd_buf, "perf") == 0)  perf_print();
             else if (strcmp(cmd_buf, "ble") == 0) ble_print_status();
@@ -357,6 +359,7 @@ static void relayout(void) {
     ui_relayout();          // meters, corner mascot, performer
     director_relayout();    // face, and every beat back to rest
     ota_ui_relayout();      // the update overlay, if built
+    voice_relayout();
     ui_update_ble_status(ble_get_state(), ble_get_device_name(), ble_get_mac_address());
 }
 
@@ -682,6 +685,7 @@ void loop() {
     idle_tick();
     wall_clock_tick();
     sleep_screen_tick();
+    voice_tick();
     ota_ui_tick();   // before drawing: back over anything raised since (the screensaver face)
     lv_timer_handler();
     ui_tick_anim();
@@ -702,7 +706,8 @@ void loop() {
 
     // ---- Physical buttons ----
     //   PRIMARY   → its configured action (`k1`; default HID Space held,
-    //               Claude Code voice-mode PTT)
+    //               Claude Code voice-mode PTT); with Bluetooth off, on a
+    //               board with a microphone, hold to ask Claude (voice.h)
     //   SECONDARY → its configured action (`k2`; default HID Shift+Tab; only
     //               if the board has one)
     //   PWR       → short press: its configured action (`k3`; default cycle
@@ -716,11 +721,15 @@ void loop() {
     {
         static bool primary_was = false;
         static bool primary_wake_swallowed = false;
+        static bool primary_talks = false;
         static ButtonRun primary_run = {};
         bool primary_now = input_hal_is_held(INPUT_BTN_PRIMARY);
         if (primary_now != primary_was) {
             if (primary_now) {
-                if (idle_consume_wake_press()) primary_wake_swallowed = true;
+                const bool woke = idle_consume_wake_press();
+                // Talking works from sleep too: the press lights the panel and listens.
+                if (voice_press()) primary_talks = true;
+                else if (woke) primary_wake_swallowed = true;
                 // A firmware update's question takes the press; the rest of
                 // the update screen swallows it (no key, no alert dismissed
                 // behind it).
@@ -730,7 +739,10 @@ void loop() {
                 else if (director_button(true)) primary_wake_swallowed = true;
                 else button_run_press(BTN_SLOT_PRIMARY, &primary_run, button_action_get(BTN_SLOT_PRIMARY), true);
             } else {
-                if (primary_wake_swallowed) primary_wake_swallowed = false;
+                if (primary_talks) {
+                    primary_talks = false;
+                    voice_release();
+                } else if (primary_wake_swallowed) primary_wake_swallowed = false;
                 else                        button_run_release(BTN_SLOT_PRIMARY, &primary_run);
             }
             primary_was = primary_now;

@@ -3,6 +3,7 @@
 #include "../../wifi_source.h"
 #include "../../wifi_payload.h"
 #include "../../sleep_model.h"
+#include "wifi_url.h"
 #include <Arduino.h>
 #include <DNSServer.h>
 #include <HTTPClient.h>
@@ -241,20 +242,26 @@ static void join(void) {
     begin(cfg.net[net_now]);
 }
 
-// The body of a GET, NUL-terminated in `body`; false with r->err set.
-static bool fetch(char* body, NetReport* r) {
-    std::unique_ptr<NetworkClient> client;
-    if (strncasecmp(cfg.url, "https://", 8) == 0) {
+const char* wifi_source_url(void) { return cfg.url; }
+bool wifi_source_online(void) { return report_get().state == NET_ONLINE; }
+
+NetworkClient* wifi_client_for(const char* url) {
+    if (strncasecmp(url, "https://", 8) == 0) {
         // The core's CA bundle: public certificates verify, self-signed ones fail.
         extern const uint8_t ca_start[] asm("_binary_x509_crt_bundle_start");
         extern const uint8_t ca_end[] asm("_binary_x509_crt_bundle_end");
         NetworkClientSecure* tls = new NetworkClientSecure();
         tls->setCACertBundle(ca_start, ca_end - ca_start);
         tls->setHandshakeTimeout(TLS_TIMEOUT_S);
-        client.reset(tls);
-    } else if (strncasecmp(cfg.url, "http://", 7) == 0) {
-        client.reset(new NetworkClient());
-    } else {
+        return tls;
+    }
+    return strncasecmp(url, "http://", 7) == 0 ? new NetworkClient() : nullptr;
+}
+
+// The body of a GET, NUL-terminated in `body`; false with r->err set.
+static bool fetch(char* body, NetReport* r) {
+    std::unique_ptr<NetworkClient> client(wifi_client_for(cfg.url));
+    if (!client) {
         strlcpy(r->err, "the URL needs http:// or https://", sizeof(r->err));
         return false;
     }
