@@ -14,6 +14,9 @@ next to this file runs `serve`. With USAGE_KEY in the environment, only
 The numbers come from `claude -p /usage`, which Claude Code answers itself: it
 sends no message, uses no tokens and never starts a 5-hour window. This
 program doesn't read the Claude sign-in. Standard library only, Python 3.9+.
+
+With STT_URL set, it also answers voice questions (voice.py, docs/voice.md);
+those are ordinary Claude messages and do count.
 """
 
 import argparse
@@ -219,15 +222,25 @@ class Source:
 
 # ---- Serving ----
 
-def make_server(source, port, host="", key=""):
+def make_server(source, port, host="", key="", voice=None):
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
 
-        def do_GET(self):
+        def allowed(self, path):
             url = urlsplit(self.path)
             given = parse_qs(url.query).get("key", [""])[0]
+            return url.path == path and (not key or hmac.compare_digest(given.encode(), key.encode()))
+
+        def do_POST(self):
+            # Never without a key: every question spends the plan's limits.
+            if not voice or not key or not self.allowed("/ask"):
+                self.close_connection = True
+                return self.answer(404, {"error": "not found"})
+            serve_ask(self, voice)
+
+        def do_GET(self):
             # A wrong key looks like any other wrong address.
-            if url.path != "/usage.json" or (key and not hmac.compare_digest(given.encode(), key.encode())):
+            if not self.allowed("/usage.json"):
                 return self.answer(404, {"error": "not found"})
             body = source.current(time.time())
             if body is None:
@@ -256,12 +269,28 @@ def url(port):
     return "http://%s.local:%d/usage.json" % (name, port)
 
 
+def voice_from_env():
+    if not os.environ.get("STT_URL"):
+        return None   # `install` copies this file alone, so voice.py is only needed here
+    import voice
+    return voice.from_env(find_claude, APP_DIR)
+
+
+def serve_ask(handler, voice):
+    import voice as module
+    module.serve_ask(handler, voice)
+
+
 def serve(port):
     source = Source()
     key = os.environ.get("USAGE_KEY", "")
-    server = make_server(source, port, key=key)
+    voice = voice_from_env()
+    if voice and not key:
+        raise UsageError("voice questions need USAGE_KEY")
+    server = make_server(source, port, key=key, voice=voice)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print("serving /usage.json on port %d%s" % (port, ", with a key" if key else ""), flush=True)
+    print("serving /usage.json%s on port %d%s" % (" and /ask" if voice else "", port, ", with a key" if key else ""),
+          flush=True)
     while True:
         source.tick(time.time())
         time.sleep(5)   # short, so a Mac that wakes up reads again at once

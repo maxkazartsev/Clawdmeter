@@ -9,6 +9,6 @@ USER app
 RUN curl -fsSL https://claude.ai/install.sh | bash
 # The sign-in lives in the volume. Rebuild the image to update Claude Code.
 ENV PATH=/home/app/.local/bin:/usr/bin:/bin CLAUDE_CONFIG_DIR=/data DISABLE_AUTOUPDATER=1
-COPY usage_server.py /usage_server.py
+COPY usage_server.py voice.py /
 VOLUME /data
 CMD ["python3", "/usage_server.py", "serve"]
