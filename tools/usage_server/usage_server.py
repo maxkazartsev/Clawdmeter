@@ -332,7 +332,8 @@ def install(port):
     # Checked before the new one starts: a `serve` in a terminal would answer in
     # its place, while the service itself could never bind the port.
     if taken(port):
-        raise UsageError("something already answers on port %d%s. Stop it, then run install again (or try --port)"
+        raise UsageError("something already answers on port %d%s. Stop it, then run install again (or try --port); "
+                         "until then the background service stays off"
                          % (port, ": a usage server that is still running" if answers(port) else ""))
     for d in (APP_DIR, PLIST.parent, LOG.parent):
         d.mkdir(parents=True, exist_ok=True)
