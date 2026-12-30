@@ -67,6 +67,7 @@ LINE = re.compile(r"^Current (session|week)(?: \(all models\))?: *(\d+(?:\.\d+)?
 RESET = re.compile(
     r"resets (?:(?P<month>[A-Za-z]{3,9}) (?P<day>\d{1,2})(?:, (?P<year>\d{4}))?(?:,| at)? )?"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?(?: ?(?P<half>[ap]m))?(?: *\((?P<zone>[^)]+)\))?", re.I)
+MERIDIEM = re.compile(r"(?<=\d)\s*([ap])\.?\s?m\b\.?", re.I)   # "12:00 a.m." as RESET's "12:00am"
 
 
 def parse_reset(text, now):
@@ -75,7 +76,7 @@ def parse_reset(text, now):
     The year is only printed when it isn't the current one; without it the
     next occurrence counts, and one less than an hour ago is kept.
     """
-    m = RESET.search(text)
+    m = RESET.search(MERIDIEM.sub(r"\1m", text))
     if not m:
         return None
     try:

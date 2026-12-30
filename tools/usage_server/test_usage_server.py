@@ -50,6 +50,12 @@ class Parse(unittest.TestCase):
             with self.subTest(name), self.assertRaises(us.UsageError):
                 us.parse_cli((FIXTURES / (name + ".json")).read_text(), now)
 
+    def test_dotted_meridiem_fixture(self):
+        # "resets Oct 13, 7 PM (Asia/Tokyo)" and "resets Oct 19, 12:00 a.m. (Asia/Tokyo)"
+        r = us.parse_cli((FIXTURES / "formats-12h.json").read_text(), at(2026, 10, 13, 5))
+        self.assertEqual(r["session"]["resets_at"], at(2026, 10, 13, 10))
+        self.assertEqual(r["week"]["resets_at"], at(2026, 10, 18, 15))
+
     def test_no_session_line_is_not_started(self):
         r = us.parse_cli((FIXTURES / "not-started.json").read_text(), at(2026, 10, 13, 5))
         self.assertEqual(r["session"], {"pct": 0.0, "resets_at": None})
@@ -71,6 +77,10 @@ class Parse(unittest.TestCase):
             ("resets Dec 31, 23:00 (UTC)", at(2026, 12, 31, 23)),      # just passed: kept
             ("resets Dec 31, 12pm (UTC)", at(2027, 12, 31, 12)),
             ("resets Feb 29, 2028 at 1pm (UTC)", at(2028, 2, 29, 13)),
+            ("resets 12:15 a.m. (UTC)", at(2027, 1, 1, 0, 15)),
+            ("resets Jan 1 at 1 P.M. (UTC)", at(2027, 1, 1, 13)),
+            ("resets Jan 1 at 1p.m. (UTC)", at(2027, 1, 1, 13)),
+            ("resets Jan 1 at 1:05\u202fp. m. (UTC)", at(2027, 1, 1, 13, 5)),
             ("resets Foo 3, 1am (UTC)", None),
             ("resets Jan 1, 1am (Mars/Base)", None),
             ("resets Jan 1, 27:00 (UTC)", None),
