@@ -713,7 +713,7 @@ bool director_sleep(bool on) {
         if (beat == B_HOME && mascot_out()) mascot_hurry_home();   // ...and one under way ends
     }
     resume_screensaver = false;
-    if (beat == B_HOME) return !mascot_out();
+    if (beat == B_HOME) return !mascot_out() && !mascot_busy();   // an idle act of his own plays out first
     to_meters(false);         // no-op on the way there already
     return false;
 }

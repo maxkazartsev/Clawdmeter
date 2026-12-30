@@ -501,6 +501,18 @@ static void sleep_now(void) {
     TEST_ASSERT_TRUE(asleep);
 }
 
+// An idle act of his own runs in the home beat: he sits down before the fade.
+static void test_sleep_waits_for_an_idle_act(void) {
+    fresh_director();
+    for (int i = 0; i < 6000 && !mascot_acting(); i++) run_for(TICK_MS);
+    TEST_ASSERT_TRUE(mascot_acting());
+    TEST_ASSERT_EQUAL_STRING("home", director_beat_name());
+    TEST_ASSERT_FALSE(director_sleep(true));
+    for (int i = 0; i < 300 && !director_sleep(true); i++) run_for(TICK_MS);
+    TEST_ASSERT_TRUE(director_sleep(true));
+    TEST_ASSERT_TRUE(fake_corner_seated_still());
+}
+
 // A fresh window and a finished turn don't wake the board, so he mustn't be in
 // the middle of a jump or a wave when something else does.
 static void test_nothing_moves_behind_the_sleep_screen(void) {
@@ -580,6 +592,7 @@ int main(int, char**) {
     RUN_TEST(test_screensaver_off_during_attention_from_the_screensaver);
     RUN_TEST(test_sleep_waits_for_home_and_holds_him_there);
     RUN_TEST(test_an_alert_comes_before_sleep);
+    RUN_TEST(test_sleep_waits_for_an_idle_act);
     RUN_TEST(test_nothing_moves_behind_the_sleep_screen);
     RUN_TEST(test_a_prompt_ends_the_hold_before_he_reacts);
     RUN_TEST(test_an_alert_ends_the_hold);
