@@ -35,6 +35,7 @@ void wifi_source_init(void);          // setup(), after ble_init(); does nothing
 void wifi_source_tick(void);          // loop(): logs what the network task reports
 // loop(): a sample not taken yet and fetched less than `max_age_ms` ago, the age
 // of whatever it would replace. An older one is dropped; `out` untouched then.
+// `out` carries its age (wifi_payload_age).
 #define WIFI_SAMPLE_FRESH_MS 90000   // ui.cpp's DATA_FRESH_MS: never show an older one as live
 bool wifi_source_take(UsageData* out, uint32_t max_age_ms);
 bool wifi_source_has_fed(void);       // the server has delivered usage since boot

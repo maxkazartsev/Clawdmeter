@@ -99,6 +99,25 @@ static void test_updated_is_optional_and_cut(void) {
     TEST_ASSERT_EQUAL_STRING("2026-01", updated);
 }
 
+// A sample shown a while after its fetch: the resets have come nearer.
+static void test_age(void) {
+    UsageData d;
+    TEST_ASSERT_TRUE(parse("{\"session_pct\":1,\"weekly_pct\":2,\"session_reset_min\":95,\"weekly_reset_hours\":51}", &d));
+    TEST_ASSERT_EQUAL_UINT32(0, d.age_ms);
+    wifi_payload_age(&d, 20000);
+    TEST_ASSERT_EQUAL_UINT32(20000, d.age_ms);
+    TEST_ASSERT_EQUAL_INT(95, d.session_reset_mins);
+    wifi_payload_age(&d, 85000);
+    TEST_ASSERT_EQUAL_UINT32(85000, d.age_ms);
+    TEST_ASSERT_EQUAL_INT(94, d.session_reset_mins);
+    TEST_ASSERT_EQUAL_INT(51 * 60 - 1, d.weekly_reset_mins);
+    d.session_reset_mins = 0;      // due: not below 0, which would read as "Not started"
+    d.weekly_reset_mins = -1;      // unknown stays unknown
+    wifi_payload_age(&d, 85000);
+    TEST_ASSERT_EQUAL_INT(0, d.session_reset_mins);
+    TEST_ASSERT_EQUAL_INT(-1, d.weekly_reset_mins);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_full_payload);
@@ -107,5 +126,6 @@ int main(void) {
     RUN_TEST(test_zero_is_a_reading);
     RUN_TEST(test_reset_times);
     RUN_TEST(test_updated_is_optional_and_cut);
+    RUN_TEST(test_age);
     return UNITY_END();
 }

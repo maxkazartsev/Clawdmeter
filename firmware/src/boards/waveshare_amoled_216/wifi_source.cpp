@@ -746,15 +746,18 @@ void wifi_source_tick(void) {
 
 bool wifi_source_take(UsageData* out, uint32_t max_age_ms) {
     bool ok = false;
+    uint32_t age = 0;
     portENTER_CRITICAL(&report_lock);
     if (sample_new) {
         sample_new = false;
-        if (millis() - report.last_ok_ms < max_age_ms) {
+        age = millis() - report.last_ok_ms;
+        if (age < max_age_ms) {
             *out = sample;
             ok = true;
         }
     }
     portEXIT_CRITICAL(&report_lock);
+    if (ok) wifi_payload_age(out, age);
     return ok;
 }
 

@@ -53,3 +53,10 @@ bool wifi_payload_parse(const char* json, UsageData* out, char* updated, size_t 
     *out = d;
     return true;
 }
+
+void wifi_payload_age(UsageData* d, uint32_t age_ms) {
+    d->age_ms = age_ms;
+    const int mins = (int)((age_ms + 30000) / 60000);
+    for (int* left : { &d->session_reset_mins, &d->weekly_reset_mins })
+        if (*left >= 0) *left = *left > mins ? *left - mins : 0;
+}

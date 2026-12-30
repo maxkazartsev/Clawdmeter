@@ -17,3 +17,8 @@
 // Returns false with `*err` (if non-null) pointing at a static description;
 // `out` is untouched then.
 bool wifi_payload_parse(const char* json, UsageData* out, char* updated, size_t updated_cap, const char** err);
+
+// `d` was fetched `age_ms` ago and is only shown now: its resets are that much
+// nearer (never below 0; unknown stays -1), and ui_update() counts its
+// freshness from the fetch.
+void wifi_payload_age(UsageData* d, uint32_t age_ms);
