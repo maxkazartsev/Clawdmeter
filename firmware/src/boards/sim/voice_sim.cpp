@@ -2,6 +2,7 @@
 // talks only with SIM_WIFI_ONLY set, as on a board with Bluetooth off;
 // SIM_VOICE_ERROR=<text> makes the server fail with it.
 #include "../../hal/mic_hal.h"
+#include "../../hal/speech_hal.h"
 #include "../../voice_model.h"
 #include "../../voice_net.h"
 #include <Arduino.h>
@@ -36,6 +37,7 @@ static bool     asked = false;
 
 bool voice_net_wanted(void) { return getenv("SIM_WIFI_ONLY") != nullptr; }
 bool voice_net_online(void) { return true; }
+void voice_net_prepare(void) {}
 bool voice_net_ask(int16_t*, uint32_t) {
     asked = true;
     asked_at = millis();
@@ -58,5 +60,12 @@ void voice_net_text(char* out, size_t cap) {
                "Сегодня вечером в Сан-Диего прохладно и облачно, 13–15 °C, возможен дождь. "
                "Наденьте свитер, непромокаемую куртку и закрытую обувь.");
 }
+const VoiceSpeech* voice_net_speech(void) {
+    static const VoiceSpeech silent = { nullptr, 0, true };
+    return &silent;
+}
+bool speech_hal_start(const VoiceSpeech*) { return false; }
+bool speech_hal_playing(void) { return false; }
+void speech_hal_stop(void) {}
 void voice_net_cancel(void) { asked = false; }
 bool voice_net_uses_pcm(void) { return false; }

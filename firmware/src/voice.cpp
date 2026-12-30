@@ -5,6 +5,7 @@
 
 #include "display_geometry.h"
 #include "hal/mic_hal.h"
+#include "hal/speech_hal.h"
 #include "idle.h"
 #include "ota_ui.h"
 #include "theme.h"
@@ -46,6 +47,7 @@ static uint32_t held_ms = 0;
 static uint32_t frame_at = 0;
 static uint32_t stays_ms = 0;        // an answer's or a problem's time on screen
 static bool     sent = false;
+static bool     speaks = false;      // this answer's speech was started, or there is none
 static bool     tapped = false;
 
 static int16_t* pcm = nullptr;       // MAX_SECONDS of speech in PSRAM, kept once made
@@ -196,6 +198,12 @@ static void enter(Phase p) {
     else open_panel();
 }
 
+static void close_voice(void) {
+    voice_net_cancel();
+    speech_hal_stop();
+    enter(OFF);
+}
+
 static void problem(const char* why) {
     Serial.printf("voice: problem, %s\n", why);
     enter(PROBLEM);
@@ -211,10 +219,12 @@ static bool buffers(void) {
 
 static void listen(void) {
     voice_net_cancel();   // a new question replaces the one still open
+    speech_hal_stop();
     if (!voice_net_online()) return problem("No Wi-Fi");
     if (voice_net_uses_pcm()) return problem("Still sending the last question");
     if (!buffers()) return problem("Out of memory");
     if (!mic_hal_start(pcm, MAX_SECONDS * MIC_RATE)) return problem("The microphone doesn't answer");
+    voice_net_prepare();
     let_go_at = 0;
     enter(LISTENING);
     draw_listening();
@@ -236,7 +246,10 @@ static void tick_listening(uint32_t now) {
     const bool full = mic_hal_samples() >= MAX_SECONDS * MIC_RATE;
     if (full || (let_go_at && now - let_go_at >= TAIL_MS)) {
         pcm_samples = mic_hal_stop();
-        if (!full && held_ms < SHORTEST_MS) return problem("Hold the button while you talk");
+        if (!full && held_ms < SHORTEST_MS) {
+            voice_net_cancel();
+            return problem("Hold the button while you talk");
+        }
         sent = false;
         enter(SENDING);
         draw_waiting("Sending", "");
@@ -275,7 +288,7 @@ static void tick_waiting(uint32_t now) {
         char* question = (char*)heap_caps_malloc(VOICE_TEXT_CAP, MALLOC_CAP_SPIRAM);
         if (question) voice_net_heard(question, VOICE_TEXT_CAP);
         voice_net_text(words, VOICE_TEXT_CAP);
-        voice_net_cancel();
+        speaks = false;
         enter(ANSWER);
         stays_ms = voice_answer_ms(words);
         draw_answer(question ? question : "", words);
@@ -292,6 +305,16 @@ static void tick_waiting(uint32_t now) {
     pulse_dots(now);
 }
 
+static void tick_answer(uint32_t now) {
+    const VoiceSpeech* s = voice_net_speech();
+    if (!speaks && (s->have || s->complete)) {
+        speaks = true;
+        if (s->have) speech_hal_start(s);
+    }
+    if (speech_hal_playing() || !s->complete) phase_at = now;   // stays while it is read aloud
+    if (now - phase_at >= stays_ms) close_voice();
+}
+
 void voice_tick(void) {
     if (phase == OFF) return;
     const uint32_t now = millis();
@@ -304,8 +327,7 @@ void voice_tick(void) {
     if (tapped) {
         tapped = false;
         if (phase != LISTENING) {   // the thumb is busy: a brush of the screen isn't meant
-            voice_net_cancel();
-            return enter(OFF);
+            return close_voice();
         }
     }
     if (now - frame_at < FRAME_MS) return;
@@ -314,7 +336,7 @@ void voice_tick(void) {
     case LISTENING: tick_listening(now); break;
     case SENDING:
     case THINKING:  tick_waiting(now); break;
-    case ANSWER:
+    case ANSWER:    tick_answer(now); break;
     case PROBLEM:
         if (now - phase_at >= stays_ms) enter(OFF);
         break;
@@ -327,8 +349,7 @@ bool voice_visible(void) { return phase != OFF; }
 void voice_relayout(void) {
     if (phase == OFF) return;
     if (phase == LISTENING) mic_hal_stop();
-    voice_net_cancel();
-    enter(OFF);
+    close_voice();
 }
 
 // ---- QA ----
@@ -367,8 +388,9 @@ bool voice_debug(const char* cmd) {
     } else if (strcmp(arg, "close") == 0) {
         voice_relayout();
     }
-    Serial.printf("{\"voice\":\"%s\",\"wanted\":%s,\"online\":%s}\n", PHASE_NAMES[phase],
-                  voice_net_wanted() ? "true" : "false", voice_net_online() ? "true" : "false");
+    Serial.printf("{\"voice\":\"%s\",\"wanted\":%s,\"online\":%s,\"speaking\":%s}\n", PHASE_NAMES[phase],
+                  voice_net_wanted() ? "true" : "false", voice_net_online() ? "true" : "false",
+                  speech_hal_playing() ? "true" : "false");
     return true;
 }
 

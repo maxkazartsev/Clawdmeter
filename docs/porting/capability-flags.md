@@ -50,7 +50,7 @@ is compiled differently for them; set them directly in `caps.cpp`.
 
 `BOARD_HAS_SLEEP_SCREEN` is set the same way on boards that show the sleep screen (`docs/sleep-screen.md`). Without it `sleep_screen.cpp` compiles to no-ops and its clock font stays out of the image. It needs a panel of 400 px or more on its short side; motion and a kept clock are optional HAL functions.
 
-`BOARD_HAS_VOICE` turns on the voice screen (`docs/voice.md`) for a board that implements `hal/mic_hal.h` and `voice_net.h`. Without it `voice.cpp` compiles to no-ops and its fonts stay out of the image. It needs PSRAM and a Wi-Fi source.
+`BOARD_HAS_VOICE` turns on the voice screen (`docs/voice.md`) for a board that implements `hal/mic_hal.h`, `hal/speech_hal.h` and `voice_net.h`. Without it `voice.cpp` compiles to no-ops and its fonts stay out of the image. It needs PSRAM and a Wi-Fi source.
 
 ## Adding capabilities
 

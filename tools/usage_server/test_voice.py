@@ -42,11 +42,16 @@ class Case(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.claude = FakeClaude(*results)
         return voice.Voice(lambda: "claude", Path(tmp.name) / "voice", "http://stt", run=self.claude,
-                           transcribe=lambda pcm, url: heard)
+                           transcribe=lambda pcm, url: heard, synthesize=self.synthesize)
+
+    def synthesize(self, text, lang, url):
+        self.spoken.append((lang, text))
+        return b"\0\0" * 800
 
     def setUp(self):
         p = mock.patch("builtins.print")
         self.printed = p.start()
+        self.spoken = []
         self.addCleanup(p.stop)
 
     def sent(self, v, pcm=SPEECH):
@@ -119,6 +124,40 @@ class Ask(Case):
                 v.handle(SPEECH, hung_up)
             self.assertGreaterEqual(time.time() - t, 0.2)
         self.assertFalse(v.busy.locked())
+
+
+class Speak(Case):
+    def test_sentence_by_sentence(self):
+        out = []
+        v = self.make("[ru] Да. Сегодня вечером прохладно и облачно. Возьмите с собой тёплую куртку!")
+        v.handle(SPEECH, out.append, out.append)
+        self.assertEqual(self.spoken, [("ru", "Да. Сегодня вечером прохладно и облачно."),
+                                       ("ru", "Возьмите с собой тёплую куртку!")])
+        self.assertEqual(out[1], {"answer": "Да. Сегодня вечером прохладно и облачно. Возьмите с собой тёплую куртку!"})
+        self.assertEqual(out[2:], [{"speech": 400}, b"\0" * 400] * 2 + [{"done": True}])
+
+    def test_a_language_it_cannot_speak_is_only_shown(self):
+        out = []
+        self.make("[ja] Hai.").handle(SPEECH, out.append, out.append)
+        self.assertEqual(out[1:], [{"answer": "Hai."}, {"done": True}])
+
+    def test_a_broken_speaker_leaves_the_text(self):
+        v, out = self.make("[en] Fine."), []
+        v.synthesize = mock.Mock(side_effect=OSError)
+        v.handle(SPEECH, out.append, out.append)
+        self.assertEqual(out[1:], [{"answer": "Fine."}, {"done": True}])
+
+    def test_language_code(self):
+        self.assertEqual(voice.split_language("[pt-BR] Oi"), ("pt", "Oi"))
+        self.assertEqual(voice.split_language("Привет"), ("ru", "Привет"))
+        self.assertEqual(voice.split_language("Hi [en] there"), ("en", "Hi [en] there"))
+
+    def test_encoder_is_the_boards(self):
+        pcm = array.array("h", [0, 40, 120, 300, 700, 1500, 3000, 2000, -500, -4000, -12000, -32768, 32767, 20000,
+                                5000, 5]).tobytes()
+        e = voice.AdpcmEncoder()
+        self.assertEqual(e.encode(pcm[:12]) + e.encode(pcm[12:]),
+                         bytes([0x70, 0x77, 0x77, 0x47, 0xFF, 0xFF, 0x17, 0x8A]))
 
 
 class Screen(unittest.TestCase):

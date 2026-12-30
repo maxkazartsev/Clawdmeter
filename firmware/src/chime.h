@@ -49,6 +49,14 @@ bool chime_init(const ChimeConfig& cfg);
 // returns how many came. One task at a time, and not with `idle_off`.
 size_t chime_read(void* stereo, size_t bytes);
 
+// The speaker for other sounds than the ding, from a task of the caller's:
+// claim it (false while a ding plays, or without sound), write 16-bit stereo
+// frames at `sample_rate` (waits for room), release it (plays out what is
+// queued). Dings asked for meanwhile are dropped. Not with `idle_off`.
+bool chime_claim(void);
+void chime_write(const int16_t* stereo, size_t frames);
+void chime_release(void);
+
 // Queue one ding (non-blocking). No-op if not ready or already playing;
 // before the render is done, it plays when the render finishes.
 void chime_play(void);

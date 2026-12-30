@@ -1,5 +1,6 @@
 #include "voice_model.h"
 #include <ArduinoJson.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define ANSWER_MIN_MS      20000
@@ -17,7 +18,7 @@ void voice_copy(char* out, size_t cap, const char* in) {
     out[n] = '\0';
 }
 
-VoiceLine voice_line_parse(const char* line, char* text, size_t cap) {
+VoiceLine voice_line_parse(const char* line, char* text, size_t cap, uint32_t* speech_bytes) {
     JsonDocument doc;
     if (deserializeJson(doc, line)) return VOICE_LINE_NONE;
     static const struct { const char* key; VoiceLine line; } KEYS[] = {
@@ -29,6 +30,11 @@ VoiceLine voice_line_parse(const char* line, char* text, size_t cap) {
         voice_copy(text, cap, v);
         return k.line;
     }
+    if (doc["speech"].is<uint32_t>()) {
+        *speech_bytes = doc["speech"];
+        return VOICE_LINE_SPEECH;
+    }
+    if (doc["done"] == true) return VOICE_LINE_DONE;
     return VOICE_LINE_NONE;
 }
 
@@ -53,5 +59,27 @@ bool voice_ask_url(const char* usage_url, char* out, size_t cap) {
     memcpy(out, usage_url, base);
     memcpy(out + base, "/ask", 4);
     strcpy(out + base + 4, end);
+    return true;
+}
+
+bool voice_url_split(const char* url, VoiceUrl* out) {
+    if (strncmp(url, "https://", 8) == 0) out->https = true;
+    else if (strncmp(url, "http://", 7) == 0) out->https = false;
+    else return false;
+    const char* host = url + (out->https ? 8 : 7);
+    const size_t n = strcspn(host, ":/?");
+    if (!n || n >= sizeof(out->host)) return false;
+    memcpy(out->host, host, n);
+    out->host[n] = '\0';
+    const char* rest = host + n;
+    out->port = out->https ? 443 : 80;
+    if (*rest == ':') {
+        char* end;
+        const long port = strtol(rest + 1, &end, 10);
+        if (port < 1 || port > 65535) return false;
+        out->port = (uint16_t)port;
+        rest = end;
+    }
+    out->path = *rest == '/' ? rest : "/";
     return true;
 }

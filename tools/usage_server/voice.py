@@ -2,9 +2,11 @@
 
 The board POSTs 16 kHz mono speech to /ask, as IMA ADPCM or raw 16-bit samples,
 and reads lines of JSON back on the same connection: {"heard": "..."}, then {"answer": "..."} or
-{"error": "..."}; blank lines in between keep the connection alive. The speech
-goes to a local recognizer (stt/), the text to `claude -p`, which counts
-against your plan like any other message. Claude can search the web and
+{"error": "..."}; blank lines in between keep the connection alive. A board
+that accepts ADPCM hears the answer too, sentence by sentence: {"speech": n} and
+n bytes of it, then {"done": true}. The recording goes to a local recognizer
+(stt/), the text to `claude -p`, which counts against your plan like any other
+message. Claude can search the web and
 nothing else: no files, no commands, no MCP servers or claude.ai connectors.
 The recording is never stored.
 """
@@ -31,8 +33,13 @@ CLAUDE_TIMEOUT = 90
 KEEP_ALIVE = 4                         # seconds between blank lines
 FORGET_AFTER = 15 * 60                 # a question this long after the last starts a new conversation
 MAX_ANSWER = 900                       # characters; the board scrolls them
+MAX_SPEECH = 990000                    # ADPCM bytes, 90 s: the board's buffer is 1,000,000
+# The voice's languages whose letters the board's font has.
+LANGUAGES = set("en bg cs da de es et fi fr hr hu id it lt lv nl pl pt ro ru sk sl sv tr uk".split())
 
 PROMPT = """You answer questions spoken to a small desk display with a 480 pixel screen.
+Start with the two-letter code of the language you reply in, in brackets, such as [en]; it isn't shown.
+The reply is shown and also read aloud, so write units, ranges and symbols as words.
 Reply in the language of the question, in plain text: no markdown, lists, links, emoji or source names.
 Lead with the answer and keep it under 50 words unless asked for more.
 The question comes from speech recognition: read misheard words by their sound, and if it makes no sense, say in a few words what you heard and ask again.
@@ -70,6 +77,63 @@ def adpcm_decode(data):
     return out.tobytes()
 
 
+class AdpcmEncoder:
+    """voice_audio.cpp's adpcm_encode(), over several pieces."""
+
+    def __init__(self):
+        self.guess = self.index = 0
+
+    def encode(self, pcm):
+        samples = array.array("h", pcm[:len(pcm) & ~3])
+        if sys.byteorder == "big":
+            samples.byteswap()
+        out = bytearray(len(samples) // 2)
+        guess, index = self.guess, self.index
+        for i, sample in enumerate(samples):
+            step = STEPS[index]
+            diff, change, code = sample - guess, step >> 3, 0
+            if diff < 0:
+                code, diff = 8, -diff
+            if diff >= step:
+                code, diff, change = code | 4, diff - step, change + step
+            if diff >= step >> 1:
+                code, diff, change = code | 2, diff - (step >> 1), change + (step >> 1)
+            if diff >= step >> 2:
+                code, change = code | 1, change + (step >> 2)
+            guess = max(-32768, guess - change) if code & 8 else min(32767, guess + change)
+            index = min(88, max(0, index + MOVES[code & 7]))
+            out[i >> 1] |= code << 4 if i & 1 else code
+        self.guess, self.index = guess, index
+        return bytes(out)
+
+
+def synthesize(text, lang, url):
+    req = urllib.request.Request(url.rstrip("/") + "/speak", data=json.dumps({"text": text, "lang": lang}).encode())
+    with urllib.request.urlopen(req, timeout=STT_TIMEOUT) as r:
+        return r.read()
+
+
+def split_language(answer):
+    """("ru", text) of "[ru] text"; without the code, a guess from the letters."""
+    m = re.match(r"\s*\[([A-Za-z]{2})(?:-[A-Za-z]+)?\]\s*", answer)
+    if m:
+        return m[1].lower(), answer[m.end():]
+    return "ru" if re.search(r"[\u0400-\u045f]", answer) else "en", answer
+
+
+def sentences(text, shortest=25):
+    """Pieces to speak one after another; short ones join the next, so it flows."""
+    out, held = [], ""
+    for part in re.split(r"(?<=[.!?\u2026])\s+|\n+", text):
+        held = (held + " " + part).strip()
+        if len(held) >= shortest:
+            out.append(held)
+            held = ""
+    if held:
+        out.append(held)
+    return [s for s in out if re.search(r"\w", s)]
+
+
 def transcribe(pcm, url):
     req = urllib.request.Request(url, data=pcm, headers={"Content-Type": "application/octet-stream"})
     try:
@@ -103,7 +167,7 @@ def for_screen(text, limit=MAX_ANSWER):
 
 class Voice:
     def __init__(self, find_claude, run_dir, stt_url, model="sonnet", about="",
-                 transcribe=transcribe, run=subprocess.run):
+                 transcribe=transcribe, run=subprocess.run, synthesize=synthesize):
         self.find_claude = find_claude
         self.run_dir = run_dir
         self.stt_url = stt_url
@@ -111,6 +175,7 @@ class Voice:
         self.about = about
         self.transcribe = transcribe
         self.run = run
+        self.synthesize = synthesize
         self.busy = threading.Lock()   # one question at a time: a small server, and one board
         self.session = None
         self.last_at = 0.0
@@ -141,7 +206,7 @@ class Voice:
             return None
         if failed:   # e.g. the plan's limit: Claude Code says so in `result`
             raise VoiceError(for_screen(str(answer), 160) or "Claude couldn't answer")
-        return for_screen(str(answer)) or None
+        return str(answer) if for_screen(split_language(str(answer))[1]) else None
 
     def ask(self, text, now=None):
         now = time.time() if now is None else now
@@ -157,8 +222,26 @@ class Voice:
         self.session, self.last_at = session, now
         return answer
 
-    def handle(self, pcm, send):
-        """Answer one recording; `send` takes a dict, or None to keep the line alive."""
+    def speak(self, text, lang, send, send_bytes):
+        if lang not in LANGUAGES:
+            return
+        encoder, total = AdpcmEncoder(), 0
+        for sentence in sentences(text):
+            try:
+                pcm = self.waiting(lambda s=sentence: self.synthesize(s, lang, self.stt_url), send)
+            except (OSError, ValueError) as e:   # the text is on the screen already
+                print("voice: speaker: %s" % e, flush=True)
+                return
+            data = encoder.encode(pcm)
+            total += len(data)
+            if total > MAX_SPEECH:
+                return
+            send({"speech": len(data)})
+            send_bytes(data)
+
+    def handle(self, pcm, send, send_bytes=None):
+        """Answer one recording; `send` takes a dict, or None to keep the line alive.
+        `send_bytes`, for a board that speaks, takes the ADPCM a {"speech": n} announced."""
         if not self.busy.acquire(blocking=False):
             return send({"error": "Still busy with the last question"})
         try:
@@ -168,11 +251,15 @@ class Voice:
                 return send({"error": "I didn't hear anything"})
             heard = time.time()
             send({"heard": text})
-            answer = self.waiting(lambda: self.ask(text), send)
+            lang, answer = split_language(self.waiting(lambda: self.ask(text), send))
+            answer = for_screen(answer)
             # Never the words themselves: docker keeps this log.
             print("voice: %.1f s of speech, recognized in %.1f s, answered in %.1f s"
                   % (len(pcm) / 2 / RATE, heard - started, time.time() - heard), flush=True)
             send({"answer": answer})
+            if send_bytes:
+                self.speak(answer, lang, send, send_bytes)
+                send({"done": True})
         except VoiceError as e:
             send({"error": str(e)})
         finally:
@@ -228,11 +315,15 @@ def serve_ask(handler, voice):
         handler.wfile.write(b"\n" if obj is None else json.dumps(obj, ensure_ascii=False).encode() + b"\n")
         handler.wfile.flush()
 
+    def send_bytes(data):
+        handler.wfile.write(data)
+        handler.wfile.flush()
+
     try:
         pcm = adpcm_decode(pcm) if packed else pcm[:size & ~1]
         if len(pcm) < MIN_BYTES:
             return send({"error": "Hold the button while you talk"})
-        voice.handle(pcm, send)
+        voice.handle(pcm, send, send_bytes if ADPCM in handler.headers.get("Accept", "") else None)
     except OSError:
         print("voice: the board hung up", flush=True)
 

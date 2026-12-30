@@ -2,11 +2,13 @@
 # (docs/wifi-source.md). In .env next to this file:
 #   USAGE_KEY=<openssl rand -hex 24>
 #   PROXY_NETWORK=<the proxy's Docker network>
-# Voice questions (docs/voice.md) need about 1 GB more memory; to turn them on:
+# Voice questions (docs/voice.md) need about 1.2 GB more memory; to turn them on:
 #   COMPOSE_PROFILES=voice
 #   STT_URL=http://clawdmeter-stt:8790/
 #   VOICE_MODEL=sonnet                 optional: any `claude --model` name
 #   VOICE_ABOUT=The user is in Berlin.  optional: told to Claude with every question
+#   VOICE_SPEAKER=0                    optional: which of the ten voices, 0-9
+#   VOICE_SPEED=1.1                    optional
 #   TZ=Europe/Berlin                   optional: the date and time Claude is told
 name: clawdmeter
 services:
@@ -40,7 +42,10 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 1400m
+    environment:
+      VOICE_SPEAKER: ${VOICE_SPEAKER:-}
+      VOICE_SPEED: ${VOICE_SPEED:-}
+    mem_limit: 1600m
     cpu_shares: 256   # gives way to whatever else the server runs
     pids_limit: 100
     logging:

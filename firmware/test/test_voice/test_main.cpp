@@ -104,6 +104,28 @@ static void test_adpcm_in_place(void) {
     TEST_ASSERT_EQUAL_MEMORY(apart.data(), pcm.data(), 2000);
 }
 
+static void test_adpcm_round_trip_in_pieces(void) {
+    const auto pcm = tone(700, 9000, 4000);
+    uint8_t packed[2000];
+    adpcm_encode(pcm.data(), pcm.size(), packed);
+    std::vector<int16_t> back(4000);
+    AdpcmDecoder d = {};
+    for (size_t at = 0; at < 2000; at += 100) adpcm_decode(&d, packed + at, 100, &back[2 * at]);
+    double err = 0;
+    for (size_t i = 100; i < 4000; i++) err += pow(back[i] - pcm[i], 2);
+    TEST_ASSERT_TRUE(sqrt(err / 3900) < 300);
+}
+
+static void test_doubling_keeps_the_tone(void) {
+    // tone() counts at 44.1 kHz: 2 kHz there is 1 kHz at half the rate.
+    const auto want = tone(1000, 10000, 2000), in = tone(2000, 10000, 1000);
+    std::vector<int16_t> out(2000);
+    Doubler d = {};
+    double_rate(&d, in.data(), 300, out.data());
+    double_rate(&d, in.data() + 300, 700, out.data() + 600);
+    for (size_t i = 10; i < 2000; i++) TEST_ASSERT_INT_WITHIN(60, want[i - 4], out[i]);
+}
+
 static void test_level(void) {
     const std::vector<int16_t> silence(800, 0);
     TEST_ASSERT_EQUAL(0, voice_level(silence.data(), silence.size()));
@@ -115,14 +137,19 @@ static void test_level(void) {
 
 static void test_reply_lines(void) {
     char t[64];
-    TEST_ASSERT_EQUAL(VOICE_LINE_HEARD, voice_line_parse("{\"heard\": \"Привет\"}", t, sizeof(t)));
+    uint32_t n = 7;
+    TEST_ASSERT_EQUAL(VOICE_LINE_HEARD, voice_line_parse("{\"heard\": \"Привет\"}", t, sizeof(t), &n));
     TEST_ASSERT_EQUAL_STRING("Привет", t);
-    TEST_ASSERT_EQUAL(VOICE_LINE_ANSWER, voice_line_parse("{\"answer\":\"a\\nb\"}", t, sizeof(t)));
+    TEST_ASSERT_EQUAL(VOICE_LINE_ANSWER, voice_line_parse("{\"answer\":\"a\\nb\"}", t, sizeof(t), &n));
     TEST_ASSERT_EQUAL_STRING("a\nb", t);
-    TEST_ASSERT_EQUAL(VOICE_LINE_ERROR, voice_line_parse("{\"error\":\"no\"}", t, sizeof(t)));
+    TEST_ASSERT_EQUAL(VOICE_LINE_ERROR, voice_line_parse("{\"error\":\"no\"}", t, sizeof(t), &n));
+    TEST_ASSERT_EQUAL(VOICE_LINE_DONE, voice_line_parse("{\"done\":true}", t, sizeof(t), &n));
+    TEST_ASSERT_EQUAL(7, n);
+    TEST_ASSERT_EQUAL(VOICE_LINE_SPEECH, voice_line_parse("{\"speech\": 41000}", t, sizeof(t), &n));
+    TEST_ASSERT_EQUAL(41000, n);
     strcpy(t, "kept");
     for (const char* bad : { "", " ", "{", "[]", "{\"answer\":5}", "<html>" })
-        TEST_ASSERT_EQUAL(VOICE_LINE_NONE, voice_line_parse(bad, t, sizeof(t)));
+        TEST_ASSERT_EQUAL(VOICE_LINE_NONE, voice_line_parse(bad, t, sizeof(t), &n));
     TEST_ASSERT_EQUAL_STRING("kept", t);
 }
 
@@ -146,6 +173,21 @@ static void test_ask_url(void) {
     TEST_ASSERT_FALSE(voice_ask_url("https://a.b/usage.json?key=x/y", u, 23));
 }
 
+static void test_url_split(void) {
+    VoiceUrl u;
+    TEST_ASSERT_TRUE(voice_url_split("https://a.b/ask?key=x:1", &u));
+    TEST_ASSERT_TRUE(u.https);
+    TEST_ASSERT_EQUAL_STRING("a.b", u.host);
+    TEST_ASSERT_EQUAL(443, u.port);
+    TEST_ASSERT_EQUAL_STRING("/ask?key=x:1", u.path);
+    TEST_ASSERT_TRUE(voice_url_split("http://mac.local:8787/ask", &u));
+    TEST_ASSERT_FALSE(u.https);
+    TEST_ASSERT_EQUAL(8787, u.port);
+    TEST_ASSERT_EQUAL_STRING("/ask", u.path);
+    for (const char* bad : { "ftp://a/", "https:///x", "http://a:0/", "http://a:99999/" })
+        TEST_ASSERT_FALSE(voice_url_split(bad, &u));
+}
+
 static void test_answer_time_follows_its_length(void) {
     TEST_ASSERT_EQUAL(20000 + 6 * 130, voice_answer_ms("Привет"));
     TEST_ASSERT_EQUAL(180000, voice_answer_ms(std::string(5000, 'a').c_str()));
@@ -162,6 +204,9 @@ int main(void) {
     RUN_TEST(test_adpcm_bytes);
     RUN_TEST(test_adpcm_in_place);
     RUN_TEST(test_level);
+    RUN_TEST(test_adpcm_round_trip_in_pieces);
+    RUN_TEST(test_doubling_keeps_the_tone);
+    RUN_TEST(test_url_split);
     RUN_TEST(test_reply_lines);
     RUN_TEST(test_copy_keeps_whole_characters);
     RUN_TEST(test_ask_url);

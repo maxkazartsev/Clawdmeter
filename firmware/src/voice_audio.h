@@ -33,3 +33,10 @@ uint8_t voice_level(const int16_t* pcm, size_t n);
 // ocean away takes only some 20 KB/s from the board's small TCP window.
 // `out` may be `pcm` itself. Returns the bytes; an odd last sample is dropped.
 size_t adpcm_encode(const int16_t* pcm, size_t n, uint8_t* out);
+
+struct AdpcmDecoder { int32_t guess; int index; };   // starts as {}
+void adpcm_decode(AdpcmDecoder* d, const uint8_t* in, size_t bytes, int16_t* out);   // two samples a byte
+
+// 22.05 -> 44.1 kHz: each sample and one between it and the next, two samples late.
+struct Doubler { int16_t last[3]; };                 // starts as {}
+void double_rate(Doubler* d, const int16_t* in, size_t n, int16_t* out);             // 2 * n samples

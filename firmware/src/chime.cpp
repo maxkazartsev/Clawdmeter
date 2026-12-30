@@ -219,6 +219,13 @@ static void output_on(bool on) {
     }
 }
 
+static void play_out(void) {
+    memset(chunk, 0, sizeof(chunk));           // a little silence, then let the
+    i2s.write((uint8_t*)chunk, sizeof(chunk)); // whole DMA queue play out
+    delay(I2S_DMA_FRAMES * 1000 / cfg.sample_rate + 5);
+    output_on(false);
+}
+
 static void chime_task(void* arg) {
     // Never renders here: this runs above the loop, and on a chip without an
     // FPU a render would hold the CPU for seconds. render_task does it.
@@ -241,21 +248,22 @@ static void chime_task(void* arg) {
 #if SOC_CPU_HAS_FPU
     else stream_live();
 #endif
-    memset(chunk, 0, sizeof(chunk));           // a little silence, then let the
-    i2s.write((uint8_t*)chunk, sizeof(chunk)); // whole DMA queue play out
-    delay(I2S_DMA_FRAMES * 1000 / cfg.sample_rate + 5);
-    output_on(false);
+    play_out();
     if (cfg.idle_off) i2s_park();
     playing = false;
     vTaskDelete(nullptr);
 }
 
-static void start_playback(void) {
+static bool claim(void) {
     portENTER_CRITICAL(&state_lock);
     const bool busy = playing;
     playing = true;
     portEXIT_CRITICAL(&state_lock);
-    if (busy) return;
+    return !busy;
+}
+
+static void start_playback(void) {
+    if (!claim()) return;
     if (xTaskCreatePinnedToCore(chime_task, "chime", 4096, nullptr, CHIME_TASK_PRIORITY, nullptr,
                                 CHIME_TASK_CORE) != pdPASS)
         playing = false;   // couldn't spawn — stay silent rather than wedge the flag
@@ -292,6 +300,20 @@ bool chime_init(const ChimeConfig& c) {
 
 size_t chime_read(void* stereo, size_t bytes) {
     return ready && !cfg.idle_off ? i2s.readBytes((char*)stereo, bytes) : 0;
+}
+
+bool chime_claim(void) {
+    if (!ready || cfg.idle_off || !claim()) return false;
+    output_on(true);
+    delay(8);
+    return true;
+}
+
+void chime_write(const int16_t* stereo, size_t frames) { i2s.write((const uint8_t*)stereo, frames * 4); }
+
+void chime_release(void) {
+    play_out();
+    playing = false;
 }
 
 void chime_play(void) {

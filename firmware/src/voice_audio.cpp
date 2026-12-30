@@ -99,3 +99,35 @@ size_t adpcm_encode(const int16_t* pcm, size_t n, uint8_t* out) {
     }
     return n / 2;
 }
+
+void adpcm_decode(AdpcmDecoder* d, const uint8_t* in, size_t bytes, int16_t* out) {
+    for (size_t i = 0; i < 2 * bytes; i++) {
+        const uint8_t code = (in[i / 2] >> (i & 1 ? 4 : 0)) & 15;
+        const int32_t step = ADPCM_STEPS[d->index];
+        int32_t change = step >> 3;
+        if (code & 4) change += step;
+        if (code & 2) change += step >> 1;
+        if (code & 1) change += step >> 2;
+        d->guess += code & 8 ? -change : change;
+        if (d->guess > 32767) d->guess = 32767;
+        if (d->guess < -32768) d->guess = -32768;
+        d->index += ADPCM_MOVES[code & 7];
+        if (d->index < 0) d->index = 0;
+        if (d->index > 88) d->index = 88;
+        out[i] = (int16_t)d->guess;
+    }
+}
+
+void double_rate(Doubler* d, const int16_t* in, size_t n, int16_t* out) {
+    int16_t* p = d->last;
+    for (size_t i = 0; i < n; i++) {
+        int32_t mid = (9 * ((int32_t)p[1] + p[2]) - p[0] - in[i] + 8) >> 4;
+        if (mid > 32767) mid = 32767;
+        if (mid < -32768) mid = -32768;
+        out[2 * i] = p[1];
+        out[2 * i + 1] = (int16_t)mid;
+        p[0] = p[1];
+        p[1] = p[2];
+        p[2] = in[i];
+    }
+}

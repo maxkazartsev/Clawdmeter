@@ -16,6 +16,8 @@
 #define SEND_MS           20000
 #define SILENT_MS         15000   // the server writes every 4 s, if only a blank line
 #define TOTAL_MS          150000
+#define ASK_WAIT_MS       35000   // connected, the button still down
+#define SPEECH_CAP        1000000 // 90 s; the server stops short of it
 #define LINE_CAP          6144    // JSON may escape what VOICE_TEXT_CAP holds
 
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
@@ -26,6 +28,9 @@ static char* text = nullptr;
 static char* line = nullptr;      // LINE_CAP
 static int16_t* question = nullptr;
 static uint32_t question_samples = 0;
+static volatile bool question_ready = false;   // the two above are set
+static uint8_t* speech_data = nullptr;         // SPEECH_CAP
+static VoiceSpeech speech = {};
 
 static void set_state(VoiceNetState s) {
     portENTER_CRITICAL(&lock);
@@ -40,11 +45,11 @@ static void fail(const char* why) {
 }
 
 // `text` and `heard` are written only before the state that announces them.
-static void take_line(void) {
+static void take_line(uint32_t* bytes, bool* done) {
     static char* value = nullptr;
     if (!value) value = (char*)heap_caps_malloc(VOICE_TEXT_CAP, MALLOC_CAP_SPIRAM);
     if (!value || cancelled) return;
-    switch (voice_line_parse(line, value, VOICE_TEXT_CAP)) {
+    switch (voice_line_parse(line, value, VOICE_TEXT_CAP, bytes)) {
     case VOICE_LINE_HEARD:
         voice_copy(heard, VOICE_TEXT_CAP, value);
         set_state(VOICE_NET_THINKING);
@@ -56,16 +61,44 @@ static void take_line(void) {
     case VOICE_LINE_ERROR:
         fail(value);
         break;
+    case VOICE_LINE_DONE:
+        *done = true;
+        break;
+    case VOICE_LINE_SPEECH:
     case VOICE_LINE_NONE:
         break;
     }
 }
 
-static bool finished(void) { return cancelled || state == VOICE_NET_ANSWERED || state == VOICE_NET_FAILED; }
+static bool finished(void) { return cancelled || state == VOICE_NET_FAILED; }
+
+// Speech for the end of `speech`; what doesn't fit is read and dropped.
+static bool take_speech(NetworkClient& in, uint32_t bytes) {
+    static uint8_t spare[256];
+    uint32_t last = millis();
+    while (bytes && !cancelled) {
+        const uint32_t room = speech_data ? SPEECH_CAP - speech.have : 0;
+        const int got = in.available() > 0 ? in.read(room ? speech_data + speech.have : spare,
+                                                     min(bytes, room ? min(room, (uint32_t)2048) : (uint32_t)sizeof(spare)))
+                                           : 0;
+        if (got > 0) {
+            if (room) speech.have = speech.have + got;
+            bytes -= got;
+            last = millis();
+        } else if (!in.connected() || millis() - last >= SILENT_MS) {
+            return false;
+        } else {
+            delay(5);
+        }
+    }
+    return true;
+}
 
 static void ask(void) {
     char url[280];
-    if (!voice_ask_url(wifi_source_url(), url, sizeof(url))) return fail("The server's address is wrong");
+    VoiceUrl to;
+    if (!voice_ask_url(wifi_source_url(), url, sizeof(url)) || !voice_url_split(url, &to))
+        return fail("The server's address is wrong");
     std::unique_ptr<NetworkClient> client(wifi_client_for(url));
     if (!client) return fail("The server's address is wrong");
 
@@ -75,8 +108,15 @@ static void ask(void) {
     http.setReuse(false);
     http.useHTTP10(true);   // no chunked reply: the stream is the lines
     http.setUserAgent("clawdmeter");
-    if (!http.begin(*client, url)) return fail("The server's address is wrong");
+    http.begin(*client, to.host, to.port, to.path, to.https);
     http.addHeader("Content-Type", "audio/x-ima-adpcm");
+    http.addHeader("Accept", "audio/x-ima-adpcm");
+    // Connect while the button is still down. A failure shows below: POST()
+    // connects by itself when this didn't.
+    client->connect(to.host, to.port, CONNECT_MS);
+    const uint32_t connected_at = millis();
+    while (!question_ready && !cancelled && millis() - connected_at < ASK_WAIT_MS) delay(10);
+    if (!question_ready || cancelled) return;
     uint8_t* packed = (uint8_t*)question;
     const size_t bytes = adpcm_encode(question, question_samples, packed);
     const uint32_t started = millis();
@@ -93,7 +133,8 @@ static void ask(void) {
     NetworkClient& in = http.getStream();
     size_t n = 0;
     uint32_t last = millis();
-    while (!finished() && millis() - started < TOTAL_MS && millis() - last < SILENT_MS) {
+    bool done = false;
+    while (!done && !finished() && millis() - started < TOTAL_MS && millis() - last < SILENT_MS) {
         if (in.available() <= 0) {
             if (!in.connected()) break;
             delay(20);
@@ -107,17 +148,23 @@ static void ask(void) {
             continue;
         }
         line[n] = '\0';
-        if (n) take_line();
+        uint32_t bytes = 0;
+        if (n) take_line(&bytes, &done);
         n = 0;
+        if (bytes && !take_speech(in, bytes)) break;
+        last = millis();
     }
     http.end();
-    if (!finished()) fail("The connection was lost");
+    // After the answer only its speech can be cut short.
+    if (!finished() && state != VOICE_NET_ANSWERED) fail("The connection was lost");
 }
 
 static void ask_task(void*) {
     ask();
     pcm_in_use = false;
-    Serial.printf("voice: done, stack %u free, internal heap low %u\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr),
+    speech.complete = true;
+    Serial.printf("voice: done, %lu bytes of speech, stack %u free, internal heap low %u\n", (unsigned long)speech.have,
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr),
                   (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     task_running = false;
     vTaskDelete(nullptr);
@@ -127,27 +174,39 @@ static bool buffers(void) {
     if (!heard) heard = (char*)heap_caps_calloc(1, VOICE_TEXT_CAP, MALLOC_CAP_SPIRAM);
     if (!text) text = (char*)heap_caps_calloc(1, VOICE_TEXT_CAP, MALLOC_CAP_SPIRAM);
     if (!line) line = (char*)heap_caps_malloc(LINE_CAP, MALLOC_CAP_SPIRAM);
+    if (!speech_data) speech_data = (uint8_t*)heap_caps_malloc(SPEECH_CAP, MALLOC_CAP_SPIRAM);   // text only without
     return heard && text && line;
 }
 
 bool voice_net_wanted(void) { return wifi_source_only(); }
 bool voice_net_online(void) { return wifi_source_online(); }
 
-bool voice_net_ask(int16_t* pcm, uint32_t samples) {
-    if (task_running || !buffers()) return false;
+void voice_net_prepare(void) {
+    if (task_running || !buffers()) return;
     heard[0] = text[0] = '\0';
+    speech.data = speech_data;
+    speech.have = 0;
+    speech.complete = false;
+    cancelled = question_ready = false;
+    state = VOICE_NET_IDLE;
+    task_running = true;
+    if (xTaskCreatePinnedToCore(ask_task, "voice", TASK_STACK, nullptr, 1, nullptr, 0) != pdPASS) task_running = false;
+}
+
+bool voice_net_ask(int16_t* pcm, uint32_t samples) {
+    if (task_running && (cancelled || question_ready)) return false;
+    if (state == VOICE_NET_FAILED) return true;   // already while connecting
+    voice_net_prepare();
+    if (!task_running) return false;
     question = pcm;
     question_samples = samples;
-    cancelled = false;
     pcm_in_use = true;
-    state = VOICE_NET_SENDING;
-    task_running = true;
-    if (xTaskCreatePinnedToCore(ask_task, "voice", TASK_STACK, nullptr, 1, nullptr, 0) != pdPASS) {
-        task_running = pcm_in_use = false;
-        fail("Out of memory");
-    }
+    set_state(VOICE_NET_SENDING);
+    question_ready = true;
     return true;
 }
+
+const VoiceSpeech* voice_net_speech(void) { return &speech; }
 
 VoiceNetState voice_net_state(void) { return state; }
 void voice_net_heard(char* out, size_t cap) { voice_copy(out, cap, heard ? heard : ""); }
