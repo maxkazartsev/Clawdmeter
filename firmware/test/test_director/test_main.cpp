@@ -494,6 +494,69 @@ static void test_an_alert_comes_before_sleep(void) {
     assert_one_clawd();
 }
 
+static void sleep_now(void) {
+    fresh_director();
+    bool asleep = false;
+    for (int i = 0; i < 3000 && !asleep; i++) { run_for(TICK_MS); asleep = director_sleep(true); }
+    TEST_ASSERT_TRUE(asleep);
+}
+
+// A fresh window and a finished turn don't wake the board, so he mustn't be in
+// the middle of a jump or a wave when something else does.
+static void test_nothing_moves_behind_the_sleep_screen(void) {
+    for (int wave = 0; wave < 2; wave++) {
+        sleep_now();
+        UsageData d = live_payload();
+        SignalsUpdate sig = no_signal();
+        if (wave) {                                   // a turn long enough for the wave
+            turn_on_event(&turn, 'p', now_ms(), &clawd_tuning());
+            run_for(clawd_tuning().long_turn_ms + 1000);
+            sig.event_fired = true;
+            sig.event = 's';
+        } else {
+            sig.session_reset = true;
+            d.session_pct = 0;
+        }
+        send(d, sig);
+        for (int i = 0; i < 500; i++) {
+            run_for(TICK_MS);
+            TEST_ASSERT_TRUE_MESSAGE(fake_corner_seated_still(), wave ? "waved" : "jumped");
+            TEST_ASSERT_TRUE(director_sleep(true));
+        }
+        TEST_ASSERT_EQUAL_FLOAT_MESSAGE(d.session_pct, last_pct, "the usage wasn't kept");
+        director_sleep(false);
+        TEST_ASSERT_TRUE(fake_corner_seated_still());   // what the meters come back to
+        run_for(100);
+        TEST_ASSERT_EQUAL_MESSAGE(!wave, mascot_acting(), "the jump waits for the meters, the wave is dropped");
+    }
+    assert_one_clawd();
+}
+
+// A prompt wakes the board, and he notices it as on the meters.
+static void test_a_prompt_ends_the_hold_before_he_reacts(void) {
+    static const char EVENTS[] = { 'p', 'b' };
+    for (char event : EVENTS) {
+        sleep_now();
+        SignalsUpdate sig = no_signal();
+        sig.event_fired = true;
+        sig.event = event;
+        send(live_payload(), sig);
+        TEST_ASSERT_FALSE(held);
+        TEST_ASSERT_EQUAL_STRING("corner", director_beat_name());
+        TEST_ASSERT_TRUE(mascot_acting());
+        run_for(3000);
+        TEST_ASSERT_EQUAL_STRING("home", director_beat_name());
+        TEST_ASSERT_TRUE(fake_corner_autonomy());
+    }
+}
+
+static void test_an_alert_ends_the_hold(void) {
+    sleep_now();
+    director_alert("needs you");
+    TEST_ASSERT_FALSE(held);
+    TEST_ASSERT_EQUAL_STRING("attention", director_beat_name());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_screensaver_calm_dip_keeps_one_clawd);
@@ -517,5 +580,8 @@ int main(int, char**) {
     RUN_TEST(test_screensaver_off_during_attention_from_the_screensaver);
     RUN_TEST(test_sleep_waits_for_home_and_holds_him_there);
     RUN_TEST(test_an_alert_comes_before_sleep);
+    RUN_TEST(test_nothing_moves_behind_the_sleep_screen);
+    RUN_TEST(test_a_prompt_ends_the_hold_before_he_reacts);
+    RUN_TEST(test_an_alert_ends_the_hold);
     return UNITY_END();
 }
