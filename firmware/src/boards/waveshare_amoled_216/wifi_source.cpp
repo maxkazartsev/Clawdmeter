@@ -12,6 +12,7 @@
 #include <WiFi.h>
 #include <esp_heap_caps.h>
 #include <esp_sntp.h>
+#include <atomic>
 #include <memory>
 
 #if __has_include("../../secrets.h")
@@ -587,7 +588,7 @@ static uint32_t setup_run(bool by_hand) {
 
 // ---- Clock ----
 
-static volatile bool clock_synced = false;
+static std::atomic<bool> clock_synced{false};   // set by SNTP's callback, read by the loop on the other core
 
 // Once online: SNTP then keeps the system time right by itself, every hour.
 static void clock_start(void) {
