@@ -2,6 +2,9 @@
 
 import datetime as dt
 import json
+import shutil
+import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -234,6 +237,57 @@ class Service(unittest.TestCase):
                 us.install(1)
         launchctl.assert_not_called()
         copy.assert_not_called()
+
+    def install(self, port, launchctl):
+        """install() in a folder of its own, with a stand-in for launchctl."""
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        plist = home / "agents/x.plist"
+        with mock.patch.object(us, "APP_DIR", home / "app"), mock.patch.object(us, "PLIST", plist), \
+                mock.patch.object(us, "LOG", home / "logs/x.log"), mock.patch.object(us, "launchctl", launchctl), \
+                mock.patch.object(us, "find_claude", return_value="/x/bin/claude"), \
+                mock.patch.object(us, "url", return_value="http://mac.local"), mock.patch("builtins.print"), \
+                mock.patch.dict(us.os.environ):
+            us.os.environ.pop("USAGE_KEY", None)
+            try:
+                us.install(port)
+            finally:
+                self.written = plist.exists()
+
+    def test_install_refuses_a_port_someone_answers_on(self):
+        server = us.make_server(us.Source(), 0, "127.0.0.1")   # a `serve` left running in a terminal
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        calls = []
+
+        def launchctl(*args):
+            calls.append(args[0])
+            return mock.Mock(returncode=0 if args[0] == "bootstrap" else 1)
+
+        with self.assertRaisesRegex(us.UsageError, "usage server that is still running. Stop it"):
+            self.install(server.server_port, launchctl)
+        self.assertIn("bootout", calls)          # the old service went first: it isn't what answers
+        self.assertNotIn("bootstrap", calls)
+        self.assertFalse(self.written)
+
+    def test_install_on_a_free_port(self):
+        servers = []
+
+        def launchctl(*args):
+            if args[0] == "bootstrap":           # the service comes up
+                servers.append(us.make_server(us.Source(), port, "127.0.0.1"))
+                threading.Thread(target=servers[0].serve_forever, daemon=True).start()
+                return mock.Mock(returncode=0)
+            return mock.Mock(returncode=1)
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.install(port, launchctl)
+        self.addCleanup(servers[0].server_close)
+        self.addCleanup(servers[0].shutdown)
+        self.assertTrue(self.written)
 
     def test_plist(self):
         with mock.patch.object(us, "find_claude", return_value="/x/bin/claude"):

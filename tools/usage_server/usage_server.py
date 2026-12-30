@@ -305,6 +305,15 @@ def answers(port):
     return b"session_pct" in body or b"no recent usage" in body
 
 
+def taken(port):
+    """Whether any program listens on `port`."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
 def stop_service():
     launchctl("bootout", "gui/%d/%s" % (os.getuid(), LABEL))
     for _ in range(50):   # bootout returns before the service is gone
@@ -319,11 +328,16 @@ def install(port):
     # A copy: macOS keeps background services out of ~/Documents and ~/Desktop.
     script = APP_DIR / "usage_server.py"
     plist = service_plist(script, port)
+    stop_service()
+    # Checked before the new one starts: a `serve` in a terminal would answer in
+    # its place, while the service itself could never bind the port.
+    if taken(port):
+        raise UsageError("something already answers on port %d%s. Stop it, then run install again (or try --port)"
+                         % (port, ": a usage server that is still running" if answers(port) else ""))
     for d in (APP_DIR, PLIST.parent, LOG.parent):
         d.mkdir(parents=True, exist_ok=True)
     if Path(__file__).resolve() != script.resolve():
         shutil.copyfile(__file__, script)
-    stop_service()
     PLIST.write_bytes(plistlib.dumps(plist))
     p = launchctl("bootstrap", "gui/%d" % os.getuid(), str(PLIST))
     if p.returncode:
