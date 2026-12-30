@@ -223,7 +223,7 @@ have it. `director_sleep(true)` first brings him home from whatever he is doing,
 then holds new beats, idle acts and lurk trips until the meters are back; the
 screensaver's quiet time then starts over, so a Screensaver setting longer than
 the sleep screen's 5 minutes doesn't come up on those boards. Behind it a fresh
-window's jump waits for the meters and a Stop's wave is dropped. An alert comes
+window's jump waits up to 5 minutes for the meters and a Stop's wave is dropped. An alert comes
 before it and ends it; so does a prompt.
 
 Unchanged: a tap during attention dismisses it, and a tap during a

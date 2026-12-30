@@ -70,7 +70,7 @@ void director_set_trace(bool on);
 
 // The sleep screen wants the panel (sleep_screen.h). On: he ends what he is
 // doing and goes to his seat; true once he is there, and nothing new starts
-// until it is off again (a fresh window's jump waits, a wave is dropped). An
+// until it is off again (a fresh window's jump waits a while, a wave is dropped). An
 // alert comes first: false while one is up. An alert or a prompt also ends it.
 bool director_sleep(bool on);
 

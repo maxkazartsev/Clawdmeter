@@ -345,7 +345,7 @@ void director_on_payload(const UsageData* d, const SignalsUpdate* sig) {
         // Fresh window: jumping happy twice, the same moment as the chime if
         // he's home, else when he gets back. Never on replays (signals only
         // reports real samples). It outranks the notice / wave below. Behind the
-        // sleep screen it waits for the meters (run_home).
+        // sleep screen it waits for the meters, up to joy_pending_ms (run_home).
         if (!held && beat == B_HOME && mascot_act("jumping happy", 2)) go(B_CORNER);
         else {
             joy_pending = true;
@@ -748,7 +748,11 @@ bool director_debug(const char* name) {
         if (!minimal) to_meters(false);
         return true;
     }
-    if (strcmp(name, "attention") == 0)   { director_alert("Clawdmeter test alert"); return true; }
+    if (strcmp(name, "attention") == 0) {
+        idle_note_activity();             // as a real one does: it wakes the board
+        director_alert("Clawdmeter test alert");
+        return true;
+    }
     if (minimal) return true;             // nothing else exists in minimal mode
     if (held) return false;               // the sleep screen is up
     if (strcmp(name, "joy") == 0) {
