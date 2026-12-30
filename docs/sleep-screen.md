@@ -18,7 +18,7 @@ usage. AMOLED-2.16 (S3) only, and the simulator.
 The meters come back as they were, with Clawd in his seat. Usage keeps being
 read all along. An alert that is up holds the sleep screen off, and so does
 the firmware-update screen. The Wi-Fi setup screen can be covered by it, and
-comes back when a phone joins or a network is picked.
+comes back when a phone joins, or opens or sends the page.
 
 The app's Screensaver setting is separate. After 10 or 30 minutes (10 is the
 default) his face never gets its turn on this board, as the sleep screen comes
@@ -38,7 +38,7 @@ button lights it, not motion, so a board in a bag stays dark.
 2. network time over Wi-Fi, once `CLAWD_TIMEZONE` in `secrets.h` names the
    time zone ([wifi-source.md](wifi-source.md));
 3. the board's PCF85063, read at boot. The other two set it when it is 2 s or
-   more off.
+   more off, checked when they first come and every hour.
 
 With no time from any of them, the screen shows Clawd alone. With the board's
 own clock as the only source, nothing corrects its drift or a change to

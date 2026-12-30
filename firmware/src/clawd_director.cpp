@@ -179,6 +179,7 @@ static void end_attention(AttnEnd how) {
 }
 
 void director_alert(const char* message) {
+    director_sleep(false);                    // an alert takes the sleep screen down
     if (!attention_on) {
         // Remember what it interrupts, so it can return there. A new alert
         // while the last one is still leaving for the screensaver inherits
@@ -343,12 +344,13 @@ void director_on_payload(const UsageData* d, const SignalsUpdate* sig) {
     if (sig->session_reset && !minimal && clawd_tuning().reactions) {
         // Fresh window: jumping happy twice, the same moment as the chime if
         // he's home, else when he gets back. Never on replays (signals only
-        // reports real samples). It outranks the notice / wave below.
-        if (beat == B_HOME && mascot_act("jumping happy", 2)) go(B_CORNER);
+        // reports real samples). It outranks the notice / wave below. Behind the
+        // sleep screen it waits for the meters, up to joy_pending_ms (run_home).
+        if (!held && beat == B_HOME && mascot_act("jumping happy", 2)) go(B_CORNER);
         else {
             joy_pending = true;
             joy_at = now_ms();
-            if (beat == B_HOME) mascot_hurry_home();   // out on a trip: come back for it
+            if (!held && beat == B_HOME) mascot_hurry_home();   // out on a trip: come back for it
         }
     }
 
@@ -357,6 +359,7 @@ void director_on_payload(const UsageData* d, const SignalsUpdate* sig) {
         const bool wave = turn_on_event(&turn, sig->event, now_ms(), &clawd_tuning());
         if (minimal) return;
         if (sig->event == 'p' || sig->event == 'b') {
+            director_sleep(false);            // these wake the board: he's free before he reacts
             resume_screensaver = false;       // you're back
             if (beat == B_SCREENSAVER) {
                 to_meters(true);              // he notices, the face drops
@@ -364,7 +367,7 @@ void director_on_payload(const UsageData* d, const SignalsUpdate* sig) {
                 // Anticipation: he turns and points before anything else.
                 react("pointing", 1);
             }
-        } else if (sig->event == 's' && wave) {
+        } else if (sig->event == 's' && wave && !held) {   // a wave nobody sees isn't kept for later
             react("waving", 1);
         }
     }
@@ -710,7 +713,7 @@ bool director_sleep(bool on) {
         if (beat == B_HOME && mascot_out()) mascot_hurry_home();   // ...and one under way ends
     }
     resume_screensaver = false;
-    if (beat == B_HOME) return !mascot_out();
+    if (beat == B_HOME) return !mascot_out() && !mascot_busy();   // an idle act of his own plays out first
     to_meters(false);         // no-op on the way there already
     return false;
 }
@@ -745,7 +748,11 @@ bool director_debug(const char* name) {
         if (!minimal) to_meters(false);
         return true;
     }
-    if (strcmp(name, "attention") == 0)   { director_alert("Clawdmeter test alert"); return true; }
+    if (strcmp(name, "attention") == 0) {
+        idle_note_activity();             // as a real one does: it wakes the board
+        director_alert("Clawdmeter test alert");
+        return true;
+    }
     if (minimal) return true;             // nothing else exists in minimal mode
     if (held) return false;               // the sleep screen is up
     if (strcmp(name, "joy") == 0) {

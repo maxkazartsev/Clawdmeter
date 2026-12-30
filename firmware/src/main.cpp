@@ -448,6 +448,8 @@ void setup() {
         board_caps().name, W, H, (unsigned long)millis());
 }
 
+__attribute__((weak)) bool power_hal_pwr_down(void) { return false; }
+
 static ble_state_t last_ble_state = BLE_STATE_INIT;
 static int shown_group = 0;   // mood group last logged
 
@@ -761,6 +763,7 @@ void loop() {
             }
         }
 
+        if (power_hal_pwr_down()) idle_note_pwr_down();
         if (power_hal_pwr_pressed()) {
             if (!idle_consume_wake_release() && !ota_button_press() && !ota_ui_visible()) {
                 // Counts as you being here. On a touchless board whose only
@@ -826,12 +829,14 @@ void loop() {
         wifi_source_take(&usage, app_fed ? app_age : WIFI_SAMPLE_FRESH_MS)) on_usage();
     ui_set_wifi_feeding(wifi_source_has_fed());
     {
-        static uint32_t shown = 0;
+        static uint32_t shown = 0, uses_seen = 0;
         WifiSetup setup;
         const uint32_t rev = wifi_source_setup(&setup);
+        const uint32_t uses = wifi_source_setup_uses();
+        if (uses != uses_seen) idle_note_activity();   // someone with a phone, whether or not the text changes
+        uses_seen = uses;
         if (rev != shown) {
-            // A change while it is open comes from a phone using it.
-            if (shown ? rev != 0 : setup.wake) idle_note_activity();
+            if (!shown && setup.wake) idle_note_activity();
             shown = rev;
             ui_set_wifi_setup(rev ? &setup : nullptr);
             if (rev) Serial.printf("Wi-Fi setup: join \"%s\", then http://192.168.4.1 %s\n", setup.ap, setup.note);

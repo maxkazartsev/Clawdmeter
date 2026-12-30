@@ -26,6 +26,9 @@ struct WifiSetup {
 };
 void wifi_source_setup_toggle(void);
 uint32_t wifi_source_setup(WifiSetup* out);   // 0 = closed, else changes whenever `out` does
+// Counts what phones do with it: one joins the board's network, opens the page
+// or sends it. Not the requests phones make by themselves to test a network.
+uint32_t wifi_source_setup_uses(void);
 
 // Local wall-clock time from the network (hal/rtc_hal.h's form); 0 until it is
 // known, or without a time zone (CLAWD_TIMEZONE).
@@ -35,6 +38,7 @@ void wifi_source_init(void);          // setup(), after ble_init(); does nothing
 void wifi_source_tick(void);          // loop(): logs what the network task reports
 // loop(): a sample not taken yet and fetched less than `max_age_ms` ago, the age
 // of whatever it would replace. An older one is dropped; `out` untouched then.
+// `out` carries its age (wifi_payload_age).
 #define WIFI_SAMPLE_FRESH_MS 90000   // ui.cpp's DATA_FRESH_MS: never show an older one as live
 bool wifi_source_take(UsageData* out, uint32_t max_age_ms);
 bool wifi_source_has_fed(void);       // the server has delivered usage since boot

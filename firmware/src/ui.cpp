@@ -1141,7 +1141,7 @@ void ui_update(const UsageData* data) {
     if (!data->ok) return;          // a {"ok":false} "no data" beat → fall through to idle, keep last numbers
     last_data = *data;
     have_last_data = true;
-    last_data_ms = lv_tick_get();   // a real usage update just landed
+    last_data_ms = lv_tick_get() - data->age_ms;   // when these numbers were read, not when they're drawn
     data_received = true;
     show_data(data, LV_ANIM_ON);
 }

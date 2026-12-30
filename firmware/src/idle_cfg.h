@@ -15,7 +15,6 @@
 #define SLEEP_SCREEN_AFTER_MS       (5UL * 60UL * 1000UL)   // 0 = never
 #endif
 #define SLEEP_SCREEN_BRIGHTNESS     48
-#define PRESS_LENGTH_MS             1500UL   // longer than a short press of a button that reports on release
 
 #define DISPLAY_DEFAULT_BRIGHTNESS  200      // active-screen brightness
 

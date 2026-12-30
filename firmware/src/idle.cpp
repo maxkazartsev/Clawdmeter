@@ -20,8 +20,8 @@ static uint32_t last_activity_ms = 0;   // any sign of you (idle_note_activity i
 static uint32_t last_input_ms    = 0;   // a touch or a press on the device itself
 static uint32_t last_stir_ms     = 0;   // either of them, or the board moved
 static const char* stirred_by    = "event";
-static bool     motion_woke      = false;   // motion took the sleep screen down
-static uint32_t motion_woke_ms   = 0;
+static bool     pwr_down_seen    = false;   // PWR went down; its release hasn't come
+static bool     pwr_down_woke    = false;   // ... and that press began on a dark or sleeping panel
 static uint32_t fade_started_ms  = 0;
 static uint32_t fade_last_step_ms = 0;
 static uint8_t  fade_from = DISPLAY_DEFAULT_BRIGHTNESS;
@@ -100,21 +100,31 @@ bool idle_consume_wake_press(void) {
     const uint32_t now = millis();
     last_activity_ms = last_input_ms = last_stir_ms = now;
     stirred_by = "input";
+    // Black was asked for: this press only calls it off, even in the loop that
+    // asked, before the fade's first step.
+    const bool leaving = blank;
+    blank = false;
     if (state == STATE_ASLEEP || state == STATE_FADING_OUT) {
         begin_fade(awake_level(), now);
         state = STATE_FADING_IN;
         return true;
     }
-    if (resting) return true;   // the sleep screen: sleep_screen_tick takes it down
+    if (resting || leaving) return true;   // the sleep screen: sleep_screen_tick takes it down
     // Mid-wake: still swallow this press; the user shouldn't get a
     // half-wake half-action surprise.
     return state == STATE_FADING_IN;
 }
 
+void idle_note_pwr_down(void) {
+    pwr_down_woke = idle_consume_wake_press();
+    pwr_down_seen = true;
+}
+
 bool idle_consume_wake_release(void) {
-    const bool pushed_it_awake = motion_woke && millis() - motion_woke_ms < PRESS_LENGTH_MS;
-    motion_woke = false;
-    return idle_consume_wake_press() || pushed_it_awake;
+    const bool wakes_now = idle_consume_wake_press();
+    const bool woke = pwr_down_seen ? pwr_down_woke : wakes_now;
+    pwr_down_seen = false;
+    return woke;
 }
 
 bool idle_is_asleep(void) {
@@ -142,10 +152,6 @@ void idle_tick(void) {
     if (imu_hal_take_motion()) {
         last_stir_ms = now;
         stirred_by = "motion";
-        if (resting || blank) {
-            motion_woke = true;
-            motion_woke_ms = now;
-        }
     }
     // Months undisturbed: keep it from wrapping into "just now".
     if (now - last_stir_ms > 0x80000000UL) last_stir_ms += 0x40000000UL;

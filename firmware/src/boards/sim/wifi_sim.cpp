@@ -20,8 +20,10 @@ bool sim_wifi_push(const char* json) {
 bool wifi_source_take(UsageData* out, uint32_t max_age_ms) {
     if (!sample_new) return false;
     sample_new = false;
-    if (millis() - sample_ms >= max_age_ms) return false;
+    const uint32_t age = millis() - sample_ms;
+    if (age >= max_age_ms) return false;
     *out = sample;
+    wifi_payload_age(out, age);
     return true;
 }
 

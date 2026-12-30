@@ -67,6 +67,7 @@ LINE = re.compile(r"^Current (session|week)(?: \(all models\))?: *(\d+(?:\.\d+)?
 RESET = re.compile(
     r"resets (?:(?P<month>[A-Za-z]{3,9}) (?P<day>\d{1,2})(?:, (?P<year>\d{4}))?(?:,| at)? )?"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?(?: ?(?P<half>[ap]m))?(?: *\((?P<zone>[^)]+)\))?", re.I)
+MERIDIEM = re.compile(r"(?<=\d)\s*([ap])\.?\s?m\b\.?", re.I)   # "12:00 a.m." as RESET's "12:00am"
 
 
 def parse_reset(text, now):
@@ -75,7 +76,7 @@ def parse_reset(text, now):
     The year is only printed when it isn't the current one; without it the
     next occurrence counts, and one less than an hour ago is kept.
     """
-    m = RESET.search(text)
+    m = RESET.search(MERIDIEM.sub(r"\1m", text))
     if not m:
         return None
     try:
@@ -304,6 +305,15 @@ def answers(port):
     return b"session_pct" in body or b"no recent usage" in body
 
 
+def taken(port):
+    """Whether any program listens on `port`."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
 def stop_service():
     launchctl("bootout", "gui/%d/%s" % (os.getuid(), LABEL))
     for _ in range(50):   # bootout returns before the service is gone
@@ -318,11 +328,17 @@ def install(port):
     # A copy: macOS keeps background services out of ~/Documents and ~/Desktop.
     script = APP_DIR / "usage_server.py"
     plist = service_plist(script, port)
+    stop_service()
+    # Checked before the new one starts: a `serve` in a terminal would answer in
+    # its place, while the service itself could never bind the port.
+    if taken(port):
+        raise UsageError("something already answers on port %d%s. Stop it, then run install again (or try --port); "
+                         "until then the background service stays off"
+                         % (port, ": a usage server that is still running" if answers(port) else ""))
     for d in (APP_DIR, PLIST.parent, LOG.parent):
         d.mkdir(parents=True, exist_ok=True)
     if Path(__file__).resolve() != script.resolve():
         shutil.copyfile(__file__, script)
-    stop_service()
     PLIST.write_bytes(plistlib.dumps(plist))
     p = launchctl("bootstrap", "gui/%d" % os.getuid(), str(PLIST))
     if p.returncode:

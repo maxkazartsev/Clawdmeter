@@ -2,6 +2,9 @@
 
 import datetime as dt
 import json
+import shutil
+import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -50,6 +53,12 @@ class Parse(unittest.TestCase):
             with self.subTest(name), self.assertRaises(us.UsageError):
                 us.parse_cli((FIXTURES / (name + ".json")).read_text(), now)
 
+    def test_dotted_meridiem_fixture(self):
+        # "resets Oct 13, 7 PM (Asia/Tokyo)" and "resets Oct 19, 12:00 a.m. (Asia/Tokyo)"
+        r = us.parse_cli((FIXTURES / "formats-12h.json").read_text(), at(2026, 10, 13, 5))
+        self.assertEqual(r["session"]["resets_at"], at(2026, 10, 13, 10))
+        self.assertEqual(r["week"]["resets_at"], at(2026, 10, 18, 15))
+
     def test_no_session_line_is_not_started(self):
         r = us.parse_cli((FIXTURES / "not-started.json").read_text(), at(2026, 10, 13, 5))
         self.assertEqual(r["session"], {"pct": 0.0, "resets_at": None})
@@ -71,6 +80,10 @@ class Parse(unittest.TestCase):
             ("resets Dec 31, 23:00 (UTC)", at(2026, 12, 31, 23)),      # just passed: kept
             ("resets Dec 31, 12pm (UTC)", at(2027, 12, 31, 12)),
             ("resets Feb 29, 2028 at 1pm (UTC)", at(2028, 2, 29, 13)),
+            ("resets 12:15 a.m. (UTC)", at(2027, 1, 1, 0, 15)),
+            ("resets Jan 1 at 1 P.M. (UTC)", at(2027, 1, 1, 13)),
+            ("resets Jan 1 at 1p.m. (UTC)", at(2027, 1, 1, 13)),
+            ("resets Jan 1 at 1:05\u202fp. m. (UTC)", at(2027, 1, 1, 13, 5)),
             ("resets Foo 3, 1am (UTC)", None),
             ("resets Jan 1, 1am (Mars/Base)", None),
             ("resets Jan 1, 27:00 (UTC)", None),
@@ -224,6 +237,57 @@ class Service(unittest.TestCase):
                 us.install(1)
         launchctl.assert_not_called()
         copy.assert_not_called()
+
+    def install(self, port, launchctl):
+        """install() in a folder of its own, with a stand-in for launchctl."""
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        plist = home / "agents/x.plist"
+        with mock.patch.object(us, "APP_DIR", home / "app"), mock.patch.object(us, "PLIST", plist), \
+                mock.patch.object(us, "LOG", home / "logs/x.log"), mock.patch.object(us, "launchctl", launchctl), \
+                mock.patch.object(us, "find_claude", return_value="/x/bin/claude"), \
+                mock.patch.object(us, "url", return_value="http://mac.local"), mock.patch("builtins.print"), \
+                mock.patch.dict(us.os.environ):
+            us.os.environ.pop("USAGE_KEY", None)
+            try:
+                us.install(port)
+            finally:
+                self.written = plist.exists()
+
+    def test_install_refuses_a_port_someone_answers_on(self):
+        server = us.make_server(us.Source(), 0, "127.0.0.1")   # a `serve` left running in a terminal
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        calls = []
+
+        def launchctl(*args):
+            calls.append(args[0])
+            return mock.Mock(returncode=0 if args[0] == "bootstrap" else 1)
+
+        with self.assertRaisesRegex(us.UsageError, "usage server that is still running. Stop it"):
+            self.install(server.server_port, launchctl)
+        self.assertIn("bootout", calls)          # the old service went first: it isn't what answers
+        self.assertNotIn("bootstrap", calls)
+        self.assertFalse(self.written)
+
+    def test_install_on_a_free_port(self):
+        servers = []
+
+        def launchctl(*args):
+            if args[0] == "bootstrap":           # the service comes up
+                servers.append(us.make_server(us.Source(), port, "127.0.0.1"))
+                threading.Thread(target=servers[0].serve_forever, daemon=True).start()
+                return mock.Mock(returncode=0)
+            return mock.Mock(returncode=1)
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.install(port, launchctl)
+        self.addCleanup(servers[0].server_close)
+        self.addCleanup(servers[0].shutdown)
+        self.assertTrue(self.written)
 
     def test_plist(self):
         with mock.patch.object(us, "find_claude", return_value="/x/bin/claude"):

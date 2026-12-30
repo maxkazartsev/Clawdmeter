@@ -77,6 +77,7 @@ struct UsageData {
     bool     has_fable_color;// `fc` present and well-formed
     uint32_t fable_color;    // `fc` the Fable overlay's colour, 0xRRGGBB (fable.h)
     bool from_wifi;          // the Wi-Fi server's numbers (wifi_payload.h), not the app's
+    uint32_t age_ms;         // how long ago they were fetched (wifi_payload_age); 0 from the app
     bool ok;                 // data parse succeeded
     bool valid;              // false until first successful parse
 };

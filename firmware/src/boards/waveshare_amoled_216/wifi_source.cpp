@@ -12,6 +12,7 @@
 #include <WiFi.h>
 #include <esp_heap_caps.h>
 #include <esp_sntp.h>
+#include <atomic>
 #include <memory>
 
 #if __has_include("../../secrets.h")
@@ -105,6 +106,7 @@ static bool      sample_new = false;  // not taken by the loop yet
 static portMUX_TYPE report_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint8_t drop_reason = 0;   // set by the Wi-Fi event task
 static volatile bool setup_toggled = false;   // wifi_source_setup_toggle()
+static std::atomic<uint32_t> setup_uses{0};   // wifi_source_setup_uses()
 
 static NetReport report_get(void) {
     portENTER_CRITICAL(&report_lock);
@@ -473,11 +475,13 @@ static SetupEnd setup_serve(bool by_hand, const char* note, WifiNetwork* picked)
     web.on("/", [&] {
         if (web.hostHeader() != address) return go_home();
         used = millis();
+        setup_uses++;
         web.send(200, "text/html", page);
     });
     web.on("/save", HTTP_POST, [&] {
         if (web.hostHeader() != address || web.arg("t") != token) return go_home();
         used = millis();
+        setup_uses++;
         const String ssid = web.arg("o").length() ? web.arg("o") : web.arg("s"), pass = web.arg("p");
         const bool ok = ssid.length() && ssid.length() < sizeof(picked->ssid) &&
                         (!pass.length() || (pass.length() >= 8 && pass.length() < sizeof(picked->pass) - 1));
@@ -587,7 +591,7 @@ static uint32_t setup_run(bool by_hand) {
 
 // ---- Clock ----
 
-static volatile bool clock_synced = false;
+static std::atomic<bool> clock_synced{false};   // set by SNTP's callback, read by the loop on the other core
 
 // Once online: SNTP then keeps the system time right by itself, every hour.
 static void clock_start(void) {
@@ -614,6 +618,7 @@ static void net_task(void*) {
         // Those two are us (or auto-reconnect) starting over, not why it failed.
         if (why != WIFI_REASON_ASSOC_LEAVE && why != WIFI_REASON_STA_LEAVING) drop_reason = why;
     }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { setup_uses++; }, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
     WiFi.mode(WIFI_STA);
     // Modem sleep stays on (the default): the radio is shared with BLE, and
     // turning it off with Bluetooth running aborts.
@@ -694,6 +699,8 @@ uint32_t wifi_source_setup(WifiSetup* out) {
     return rev;
 }
 
+uint32_t wifi_source_setup_uses(void) { return setup_uses; }
+
 bool wifi_source_only(void) {
     config_load();
     return cfg.ble_off && cfg.nets && cfg.url[0];   // never without any source
@@ -746,15 +753,18 @@ void wifi_source_tick(void) {
 
 bool wifi_source_take(UsageData* out, uint32_t max_age_ms) {
     bool ok = false;
+    uint32_t age = 0;
     portENTER_CRITICAL(&report_lock);
     if (sample_new) {
         sample_new = false;
-        if (millis() - report.last_ok_ms < max_age_ms) {
+        age = millis() - report.last_ok_ms;
+        if (age < max_age_ms) {
             *out = sample;
             ok = true;
         }
     }
     portEXIT_CRITICAL(&report_lock);
+    if (ok) wifi_payload_age(out, age);
     return ok;
 }
 
