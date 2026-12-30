@@ -233,6 +233,7 @@ static void listen(void) {
 bool voice_press(void) {
     if (!voice_net_wanted() || !mic_hal_present() || ota_ui_visible()) return false;
     if (phase != LISTENING) listen();
+    let_go_at = 0;   // let go for a moment only: it goes on
     return true;
 }
 
@@ -316,6 +317,7 @@ static void tick_answer(uint32_t now) {
 }
 
 void voice_tick(void) {
+    voice_net_tick();
     if (phase == OFF) return;
     const uint32_t now = millis();
     // Someone is talking or reading: no sleep screen, no dark panel.

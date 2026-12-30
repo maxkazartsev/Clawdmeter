@@ -1,8 +1,10 @@
 """python3 -m unittest discover -s tools/usage_server   (never runs claude or the recognizer)"""
 
 import array
+import http.client
 import json
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -105,25 +107,77 @@ class Ask(Case):
 
     def test_one_at_a_time_and_free_again_after_an_error(self):
         v = self.make({})
-        with v.busy:
-            self.assertEqual(self.sent(v), [{"error": "Still busy with the last question"}])
+        with v.busy, mock.patch.object(voice, "REPLACE_TIMEOUT", 0.05), mock.patch.object(voice, "KEEP_ALIVE", 0.02):
+            out = self.sent(v)
+        self.assertEqual((out[0], out[-1]), (None, {"error": "Still busy with the last question"}))
+        self.assertEqual(self.claude.calls, [])
         self.sent(v)
         self.assertFalse(v.busy.locked())
 
-    def test_kept_alive_and_busy_until_done_when_the_board_hangs_up(self):
-        v = self.make()
-        v.ask = lambda text: time.sleep(0.2) or "Late."
-        with mock.patch.object(voice, "KEEP_ALIVE", 0.02):
-            self.assertIn(None, self.sent(v))
+    def slow(self, v):
+        """A real process in Claude's place, which would take 30 s."""
+        def run(cmd, **kw):
+            return voice.run_claude([sys.executable, "-c", "import time; time.sleep(30)"], **kw)
+        v.run = run
+        return v
 
-            def hung_up(obj):
-                if obj is None:
-                    raise BrokenPipeError
-            t = time.time()
-            with self.assertRaises(BrokenPipeError):
-                v.handle(SPEECH, hung_up)
-            self.assertGreaterEqual(time.time() - t, 0.2)
+    def test_claude_stops_when_the_board_hangs_up(self):
+        v = self.slow(self.make())
+
+        def hung_up(obj):
+            if obj is None:
+                raise BrokenPipeError
+        t = time.time()
+        with mock.patch.object(voice, "KEEP_ALIVE", 0.02), self.assertRaises(BrokenPipeError):
+            v.handle(SPEECH, hung_up)
+        self.assertLess(time.time() - t, 5)
         self.assertFalse(v.busy.locked())
+        v.run = self.claude                      # and the next one is answered
+        self.assertEqual(self.sent(v)[-1], {"answer": "An answer."})
+
+    def test_a_new_question_replaces_the_last(self):
+        v, first = self.slow(self.make()), []
+        with mock.patch.object(voice, "KEEP_ALIVE", 0.05):
+            t = threading.Thread(target=v.handle, args=(SPEECH, first.append))
+            t.start()
+            while None not in first:
+                time.sleep(0.01)
+            v.run = self.claude
+            self.assertEqual([x for x in self.sent(v) if x], [{"heard": "How are you?"}, {"answer": "An answer."}])
+            t.join(5)
+        self.assertEqual(first[-1], {"error": "Another question came in"})
+
+    def test_run_claude(self):
+        code = "import sys; print(sys.stdin.read()[::-1]); sys.exit(3)"
+        p = voice.run_claude([sys.executable, "-c", code], cwd=".", input="abc", timeout=20, gone=threading.Event())
+        self.assertEqual((p.stdout.strip(), p.returncode), ("cba", 3))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            voice.run_claude([sys.executable, "-c", "import time; time.sleep(30)"], cwd=".", input="",
+                             timeout=0.3, gone=threading.Event())
+
+    def test_every_alphabet_reaches_claude(self):
+        heard = "\u0218i \u021bara aceasta? 10\u201112"
+        out = self.sent(self.make("[ro] Bucure\u0219ti.", heard=heard))
+        self.assertEqual(self.claude.calls[0][1]["input"], heard)
+        self.assertEqual(out, [{"heard": "\u015ei \u0163ara aceasta? 10-12"}, {"answer": "Bucure\u015fti."}])
+
+    def test_a_language_the_screen_cannot_show(self):
+        no = {"error": "This screen can't show that language"}
+        self.assertEqual(self.sent(self.make(heard="\u03a0\u03bf\u03b9\u03b1;")), [no])
+        self.assertEqual(self.claude.calls, [])          # not spent on an answer nobody can read
+        self.assertEqual(self.sent(self.make("[el] \u0391\u03b8\u03ae\u03bd\u03b1"))[-1], no)
+        self.assertEqual(len(self.claude.calls), 1)
+
+    def test_claude_code_missing(self):
+        v = self.make()
+        v.find_claude = mock.Mock(side_effect=us.UsageError("not installed"))
+        self.assertEqual(self.sent(v)[-1], {"error": "Claude Code didn't start"})
+
+    def test_no_answer_logs_no_words(self):
+        v = self.make()
+        v.run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="Secret", stderr="Secret")
+        self.assertEqual(self.sent(v)[-1], {"error": "Claude couldn't answer"})
+        self.assertNotIn("Secret", str(self.printed.call_args_list))
 
 
 class Speak(Case):
@@ -142,10 +196,15 @@ class Speak(Case):
         self.assertEqual(out[1:], [{"answer": "Hai."}, {"done": True}])
 
     def test_a_broken_speaker_leaves_the_text(self):
-        v, out = self.make("[en] Fine."), []
-        v.synthesize = mock.Mock(side_effect=OSError)
-        v.handle(SPEECH, out.append, out.append)
-        self.assertEqual(out[1:], [{"answer": "Fine."}, {"done": True}])
+        for error in (OSError, http.client.IncompleteRead(b"")):
+            v, out = self.make("[en] Fine."), []
+            v.synthesize = mock.Mock(side_effect=error)
+            v.handle(SPEECH, out.append, out.append)
+            self.assertEqual(out[1:], [{"answer": "Fine."}, {"done": True}])
+
+    def test_the_voice_gets_the_letters_the_font_lacks(self):
+        self.make("[ro] **Bucure\u0219ti**, 5 \u20ac \U0001f324").handle(SPEECH, [].append, [].append)
+        self.assertEqual(self.spoken, [("ro", "Bucure\u0219ti, 5 \u20ac")])
 
     def test_language_code(self):
         self.assertEqual(voice.split_language("[pt-BR] Oi"), ("pt", "Oi"))
@@ -204,6 +263,7 @@ class Http(Case):
 
     def test_refused(self):
         base = self.start(self.make())
+        asked = self.claude
         cases = ((base + "/ask", SPEECH, 404), (base + "/ask?key=wrong", SPEECH, 404),
                  (base + "/usage.json?key=secret", SPEECH, 404),
                  (base + "/ask?key=secret", b"\0" * (voice.MAX_BYTES + 2), 413),
@@ -218,8 +278,9 @@ class Http(Case):
                     self.assertEqual(e.code, status)
                     e.close()
                 except (urllib.error.URLError, ConnectionError):
-                    pass   # closed before the whole recording was sent: refused too
-        self.assertEqual(self.claude.calls, [])
+                    self.assertEqual(status, 413)   # closed before the whole recording was sent
+        self.assertEqual(asked.calls + self.claude.calls, [])
+        self.assertEqual(self.post(base + "/ask?key=secret")[-1], {"answer": "An answer."})
 
 
 if __name__ == "__main__":

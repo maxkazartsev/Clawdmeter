@@ -36,6 +36,7 @@ static uint32_t asked_at = 0;
 static bool     asked = false;
 
 bool voice_net_wanted(void) { return getenv("SIM_WIFI_ONLY") != nullptr; }
+void voice_net_tick(void) {}
 bool voice_net_online(void) { return true; }
 void voice_net_prepare(void) {}
 bool voice_net_ask(int16_t*, uint32_t) {

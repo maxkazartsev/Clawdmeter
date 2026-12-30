@@ -16,6 +16,7 @@ enum VoiceNetState : uint8_t {
 
 bool voice_net_wanted(void);    // Bluetooth is off and there is a server: the button is free for talking
 bool voice_net_online(void);
+void voice_net_tick(void);      // loop(): logs what the network task reports
 // The button went down: connect already, so the question goes out at once.
 // Does nothing while an earlier question winds up; voice_net_ask() connects then.
 void voice_net_prepare(void);

@@ -13,9 +13,11 @@ The recording is never stored.
 
 import array
 import datetime as dt
+import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -30,11 +32,12 @@ MAX_BYTES = MAX_SECONDS * RATE * 2
 MIN_BYTES = RATE * 2 * 3 // 10         # under 0.3 s nobody has said anything
 STT_TIMEOUT = 45
 CLAUDE_TIMEOUT = 90
+REPLACE_TIMEOUT = 20                   # how long a new question waits for the last one to wind up
 KEEP_ALIVE = 4                         # seconds between blank lines
 FORGET_AFTER = 15 * 60                 # a question this long after the last starts a new conversation
 MAX_ANSWER = 900                       # characters; the board scrolls them
 MAX_SPEECH = 990000                    # ADPCM bytes, 90 s: the board's buffer is 1,000,000
-# The voice's languages whose letters the board's font has.
+# The voice's languages whose letters the board's font has, or stand-ins for them.
 LANGUAGES = set("en bg cs da de es et fi fr hr hu id it lt lv nl pl pt ro ru sk sl sv tr uk".split())
 
 PROMPT = """You answer questions spoken to a small desk display with a 480 pixel screen.
@@ -134,25 +137,63 @@ def sentences(text, shortest=25):
     return [s for s in out if re.search(r"\w", s)]
 
 
+def run_claude(cmd, cwd, input, timeout, gone):
+    """subprocess.run() that also ends, and never leaves Claude running, once `gone` is set."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, start_new_session=True)
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                out, err = p.communicate(input, timeout=0.2)
+                return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                input = None   # sent: only the first call takes it
+                if gone.is_set() or time.monotonic() >= end:
+                    raise
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+
+
 def transcribe(pcm, url):
     req = urllib.request.Request(url, data=pcm, headers={"Content-Type": "application/octet-stream"})
     try:
         with urllib.request.urlopen(req, timeout=STT_TIMEOUT) as r:
             return json.loads(r.read(20000))["text"].strip()
-    except (OSError, ValueError, KeyError, AttributeError) as e:
-        print("voice: recognizer: %s" % e, flush=True)
+    except (OSError, http.client.HTTPException, ValueError, KeyError, AttributeError) as e:
+        print("voice: recognizer: %s" % type(e).__name__, flush=True)
         raise VoiceError("Speech recognition isn't working") from None
+
+
+# Letters and signs the font lacks, as the nearest it has.
+STAND_INS = str.maketrans("\u0218\u0219\u021a\u021b\u2010\u2011\u2015", "\u015e\u015f\u0162\u0163--\u2014")
+
+
+def in_font(ch):
+    return " " <= ch <= "~" or "\u00a1" <= ch <= "\u017f" or "\u0400" <= ch <= "\u045f" \
+        or ch in "\u0490\u0491\u2013\u2014\u2018\u2019\u201c\u201d\u201e\u2022\u2026\u20ac\u2116\u2212"
+
+
+def for_voice(text, limit=MAX_ANSWER):
+    """Plain text in any alphabet, without pictures, cut where for_screen() cuts it."""
+    return plain(text, lambda ch: unicodedata.category(ch)[0] in "LMNP" or unicodedata.category(ch) in ("Sm", "Sc")
+                 or ch in " \u00b0\u2116", limit)
 
 
 def for_screen(text, limit=MAX_ANSWER):
     """The text in characters the board's font has, cut at a word."""
+    return plain(unicodedata.normalize("NFC", text).translate(STAND_INS), in_font, limit)
+
+
+def plain(text, keep, limit):
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)   # a link keeps its words
     text = re.sub(r"\*\*|__|`|^#+ +", "", text, flags=re.M)
     text = re.sub(r"^\s*[-*] +", "\u2022 ", text, flags=re.M)
     out = []
     for ch in unicodedata.normalize("NFC", text):
-        if ch == "\n" or " " <= ch <= "~" or "\u00a1" <= ch <= "\u017f" or "\u0400" <= ch <= "\u045f" \
-                or ch in "\u0490\u0491\u2013\u2014\u2018\u2019\u201c\u201d\u201e\u2022\u2026\u20ac\u2116\u2212":
+        if ch == "\n" or keep(ch):
             out.append(ch)
         elif ch.isspace():
             out.append(" ")
@@ -167,7 +208,7 @@ def for_screen(text, limit=MAX_ANSWER):
 
 class Voice:
     def __init__(self, find_claude, run_dir, stt_url, model="sonnet", about="",
-                 transcribe=transcribe, run=subprocess.run, synthesize=synthesize):
+                 transcribe=transcribe, run=run_claude, synthesize=synthesize):
         self.find_claude = find_claude
         self.run_dir = run_dir
         self.stt_url = stt_url
@@ -177,6 +218,7 @@ class Voice:
         self.run = run
         self.synthesize = synthesize
         self.busy = threading.Lock()   # one question at a time: a small server, and one board
+        self.gone = threading.Event()  # nobody waits for the question being answered any more
         self.session = None
         self.last_at = 0.0
 
@@ -186,15 +228,20 @@ class Voice:
         if self.about:
             prompt += "\n" + self.about
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        cmd = [self.find_claude(), "-p", "--output-format", "json", "--model", self.model,
+        try:
+            claude = self.find_claude()
+        except Exception as e:
+            print("voice: %s" % e, flush=True)
+            raise VoiceError("Claude Code didn't start") from None
+        cmd = [claude, "-p", "--output-format", "json", "--model", self.model,
                "--strict-mcp-config", "--settings", '{"disableAllHooks":true}', "--disable-slash-commands",
                "--tools", "WebSearch", "--allowedTools", "WebSearch", "--system-prompt", prompt,
                "--resume" if resume else "--session-id", session]
         try:
             # The question on stdin: it can't be taken for an option.
-            p = self.run(cmd, cwd=self.run_dir, input=text, capture_output=True, text=True, timeout=CLAUDE_TIMEOUT)
+            p = self.run(cmd, cwd=self.run_dir, input=text, timeout=CLAUDE_TIMEOUT, gone=self.gone)
         except subprocess.TimeoutExpired:
-            raise VoiceError("Claude took too long") from None
+            raise VoiceError("Another question came in" if self.gone.is_set() else "Claude took too long") from None
         except OSError as e:
             print("voice: claude: %s" % e, flush=True)
             raise VoiceError("Claude Code didn't start") from None
@@ -202,11 +249,11 @@ class Voice:
             d = json.loads(p.stdout[p.stdout.index("{"):])
             answer, failed = d["result"], d.get("is_error")
         except (ValueError, KeyError, TypeError):
-            print("voice: claude: %.300s" % (p.stderr or p.stdout).strip(), flush=True)
+            print("voice: claude: no answer, exit status %s" % p.returncode, flush=True)   # its output may quote
             return None
         if failed:   # e.g. the plan's limit: Claude Code says so in `result`
             raise VoiceError(for_screen(str(answer), 160) or "Claude couldn't answer")
-        return str(answer) if for_screen(split_language(str(answer))[1]) else None
+        return str(answer) if split_language(str(answer))[1].strip() else None
 
     def ask(self, text, now=None):
         now = time.time() if now is None else now
@@ -227,10 +274,12 @@ class Voice:
             return
         encoder, total = AdpcmEncoder(), 0
         for sentence in sentences(text):
+            if self.gone.is_set():
+                return
             try:
                 pcm = self.waiting(lambda s=sentence: self.synthesize(s, lang, self.stt_url), send)
-            except (OSError, ValueError) as e:   # the text is on the screen already
-                print("voice: speaker: %s" % e, flush=True)
+            except (OSError, http.client.HTTPException, ValueError) as e:   # the text is on the screen already
+                print("voice: speaker: %s" % type(e).__name__, flush=True)
                 return
             data = encoder.encode(pcm)
             total += len(data)
@@ -242,31 +291,48 @@ class Voice:
     def handle(self, pcm, send, send_bytes=None):
         """Answer one recording; `send` takes a dict, or None to keep the line alive.
         `send_bytes`, for a board that speaks, takes the ADPCM a {"speech": n} announced."""
-        if not self.busy.acquire(blocking=False):
+        if not self.take_over(send):
             return send({"error": "Still busy with the last question"})
         try:
             started = time.time()
-            text = for_screen(self.waiting(lambda: self.transcribe(pcm, self.stt_url), send), 600)
+            text = self.waiting(lambda: self.transcribe(pcm, self.stt_url), send)[:2000]
             if not re.search(r"\w", text):
                 return send({"error": "I didn't hear anything"})
+            shown = for_screen(text, 600)
+            if not re.search(r"\w", shown):   # not worth a question: the answer couldn't be read
+                raise VoiceError("This screen can't show that language")
             heard = time.time()
-            send({"heard": text})
+            send({"heard": shown})
             lang, answer = split_language(self.waiting(lambda: self.ask(text), send))
-            answer = for_screen(answer)
+            shown = for_screen(answer)
+            if not shown:
+                raise VoiceError("This screen can't show that language")
             # Never the words themselves: docker keeps this log.
             print("voice: %.1f s of speech, recognized in %.1f s, answered in %.1f s"
                   % (len(pcm) / 2 / RATE, heard - started, time.time() - heard), flush=True)
-            send({"answer": answer})
+            send({"answer": shown})
             if send_bytes:
-                self.speak(answer, lang, send, send_bytes)
+                self.speak(for_voice(answer), lang, send, send_bytes)
                 send({"done": True})
         except VoiceError as e:
             send({"error": str(e)})
         finally:
             self.busy.release()
 
-    @staticmethod
-    def waiting(work, send):
+    def take_over(self, send):
+        """Take `busy`, ending the question that has it: whoever asks again has given up on that one."""
+        end = time.monotonic() + REPLACE_TIMEOUT
+        while not self.busy.acquire(blocking=False):
+            self.gone.set()
+            if self.busy.acquire(timeout=min(KEEP_ALIVE, max(end - time.monotonic(), 0))):
+                break
+            if time.monotonic() >= end:
+                return False
+            send(None)
+        self.gone.clear()
+        return True
+
+    def waiting(self, work, send):
         """work() on a thread, with the connection kept alive meanwhile."""
         box = {}
 
@@ -283,8 +349,11 @@ class Voice:
                 if not t.is_alive():
                     break
                 send(None)
+        except BaseException:
+            self.gone.set()   # the board hung up: Claude stops
+            raise
         finally:
-            t.join()   # the board hung up: `busy` still covers what is running
+            t.join()   # `busy` covers what still runs
         if "error" in box:
             raise box["error"]
         return box["value"]

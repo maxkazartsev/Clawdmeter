@@ -32,6 +32,11 @@ static volatile bool question_ready = false;   // the two above are set
 static uint8_t* speech_data = nullptr;         // SPEECH_CAP
 static VoiceSpeech speech = {};
 
+// For voice_net_tick(): only the loop prints, as in wifi_source.cpp.
+static volatile bool sent_new = false, ended_new = false;
+static uint32_t sent_bytes = 0, sent_ms = 0, ended_bytes = 0, ended_stack = 0;
+static int sent_code = 0;
+
 static void set_state(VoiceNetState s) {
     portENTER_CRITICAL(&lock);
     if (!cancelled) state = s;
@@ -73,7 +78,8 @@ static void take_line(uint32_t* bytes, bool* done) {
 static bool finished(void) { return cancelled || state == VOICE_NET_FAILED; }
 
 // Speech for the end of `speech`; what doesn't fit is read and dropped.
-static bool take_speech(NetworkClient& in, uint32_t bytes) {
+static bool take_speech(NetworkClient& in, uint32_t bytes, uint32_t started) {
+    if (bytes > SPEECH_CAP) return false;
     static uint8_t spare[256];
     uint32_t last = millis();
     while (bytes && !cancelled) {
@@ -85,7 +91,7 @@ static bool take_speech(NetworkClient& in, uint32_t bytes) {
             if (room) speech.have = speech.have + got;
             bytes -= got;
             last = millis();
-        } else if (!in.connected() || millis() - last >= SILENT_MS) {
+        } else if (!in.connected() || millis() - last >= SILENT_MS || millis() - started >= TOTAL_MS) {
             return false;
         } else {
             delay(5);
@@ -122,8 +128,10 @@ static void ask(void) {
     const uint32_t started = millis();
     const int code = http.POST(packed, bytes);
     pcm_in_use = false;
-    Serial.printf("voice: %lu bytes sent in %lu ms, HTTP %d\n", (unsigned long)bytes,
-                  (unsigned long)(millis() - started), code);
+    sent_bytes = bytes;
+    sent_ms = millis() - started;
+    sent_code = code;
+    sent_new = true;
     if (code != HTTP_CODE_OK) {
         http.end();
         return fail(code == HTTP_CODE_NOT_FOUND ? "The server doesn't take voice questions"
@@ -151,7 +159,7 @@ static void ask(void) {
         uint32_t bytes = 0;
         if (n) take_line(&bytes, &done);
         n = 0;
-        if (bytes && !take_speech(in, bytes)) break;
+        if (bytes && !take_speech(in, bytes, started)) break;
         last = millis();
     }
     http.end();
@@ -163,9 +171,9 @@ static void ask_task(void*) {
     ask();
     pcm_in_use = false;
     speech.complete = true;
-    Serial.printf("voice: done, %lu bytes of speech, stack %u free, internal heap low %u\n", (unsigned long)speech.have,
-                  (unsigned)uxTaskGetStackHighWaterMark(nullptr),
-                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    ended_bytes = speech.have;
+    ended_stack = uxTaskGetStackHighWaterMark(nullptr);
+    ended_new = true;
     task_running = false;
     vTaskDelete(nullptr);
 }
@@ -176,6 +184,20 @@ static bool buffers(void) {
     if (!line) line = (char*)heap_caps_malloc(LINE_CAP, MALLOC_CAP_SPIRAM);
     if (!speech_data) speech_data = (uint8_t*)heap_caps_malloc(SPEECH_CAP, MALLOC_CAP_SPIRAM);   // text only without
     return heard && text && line;
+}
+
+void voice_net_tick(void) {
+    if (sent_new) {
+        sent_new = false;
+        Serial.printf("voice: %lu bytes sent in %lu ms, HTTP %d\n", (unsigned long)sent_bytes, (unsigned long)sent_ms,
+                      sent_code);
+    }
+    if (ended_new) {
+        ended_new = false;
+        Serial.printf("voice: done, %lu bytes of speech, stack %lu free, internal heap low %u\n",
+                      (unsigned long)ended_bytes, (unsigned long)ended_stack,
+                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    }
 }
 
 bool voice_net_wanted(void) { return wifi_source_only(); }

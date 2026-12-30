@@ -6,11 +6,12 @@ up on the screen and is read aloud. Only the Waveshare ESP32-S3-Touch-AMOLED-2.1
 far, and only with [Bluetooth off](wifi-source.md#without-bluetooth), when
 that button has no keyboard to press.
 
-- Up to 30 seconds a question, in any of the 25 languages the recognizer
-  knows; it detects which. The press also wakes a sleeping board.
+- Up to 30 seconds a question, in the 25 European languages the recognizer
+  knows except Greek, which the screen's font lacks; it detects which. The
+  press also wakes a sleeping board.
 - The voice starts 2 to 3 seconds after the text, at the chime's volume. It
   isn't the Claude app's voice, which Anthropic doesn't offer for use
-  elsewhere. Greek and Maltese answers are only shown.
+  elsewhere. Maltese answers are only shown.
 - An answer stays up while it is read, then 20 seconds plus reading time. Drag
   to scroll, tap to close and silence it; a tap also gives up on a question
   still being answered, and holding the button asks the next one.
@@ -70,7 +71,8 @@ at the end `{"done": true}`. A voice that fails only leaves the pieces out.
 
 `{"error": "..."}` ends it instead; the board shows its text. Without a
 `USAGE_KEY`, or with a wrong one, `/ask` answers 404. One question is
-answered at a time.
+answered at a time: a new one ends the last, and Claude stops when the board
+hangs up.
 
 ## In the firmware
 
