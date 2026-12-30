@@ -38,7 +38,7 @@ button lights it, not motion, so a board in a bag stays dark.
 2. network time over Wi-Fi, once `CLAWD_TIMEZONE` in `secrets.h` names the
    time zone ([wifi-source.md](wifi-source.md));
 3. the board's PCF85063, read at boot. The other two set it when it is 2 s or
-   more off.
+   more off, checked when they first come and every hour.
 
 With no time from any of them, the screen shows Clawd alone. With the board's
 own clock as the only source, nothing corrects its drift or a change to

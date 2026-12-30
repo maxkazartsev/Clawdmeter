@@ -7,6 +7,7 @@ __attribute__((weak)) long rtc_hal_read(void) { return 0; }
 __attribute__((weak)) void rtc_hal_write(long) {}
 
 #define NETWORK_LOOK_MS 10000UL
+#define RTC_CHECK_MS    (60UL * 60UL * 1000UL)
 #define APP_KNOWS_MS    (10UL * 60UL * 1000UL)   // the app's time stands this long after it last sent it
 
 static long     base_epoch = 0;   // 0 = unknown
@@ -15,6 +16,8 @@ static int      format = 24;
 static bool     app_told = false;
 static uint32_t app_told_ms = 0;
 static uint32_t looked_ms = 0;
+static bool     rtc_checked = false;   // against the app's or the network's time, since boot
+static uint32_t rtc_checked_ms = 0;
 
 long wall_clock_now(void) {
     return base_epoch ? base_epoch + (long)((millis() - base_ms) / 1000) : 0;
@@ -22,13 +25,21 @@ long wall_clock_now(void) {
 
 int wall_clock_format(void) { return format; }
 
+static bool agrees(long a, long b) { return a - b > -2 && a - b < 2; }
+
 static void set(long local_epoch, const char* from) {
-    const long off = local_epoch - wall_clock_now();
-    if (base_epoch && off > -2 && off < 2) return;
-    base_epoch = local_epoch;
-    base_ms = millis();
-    rtc_hal_write(local_epoch);
-    Serial.printf("Clock: set from %s\n", from);
+    const bool right = base_epoch && agrees(local_epoch, wall_clock_now());
+    if (!right) {
+        base_epoch = local_epoch;
+        base_ms = millis();
+        Serial.printf("Clock: set from %s\n", from);
+    }
+    // The RTC runs on a crystal of its own and drifts by itself, so it is
+    // compared on its own schedule, however right the time above is.
+    if (right && rtc_checked && millis() - rtc_checked_ms < RTC_CHECK_MS) return;
+    rtc_checked = true;
+    rtc_checked_ms = millis();
+    if (!agrees(local_epoch, rtc_hal_read())) rtc_hal_write(local_epoch);
 }
 
 void wall_clock_init(void) {
