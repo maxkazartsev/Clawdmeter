@@ -42,7 +42,7 @@ bool idle_is_asleep(void);
 // alert came. Unlike the idle timeout it counts motion, and runs on USB too.
 uint32_t idle_undisturbed_ms(void);
 const char* idle_disturbed_by(void);   // the last of them, for the log: "input", "motion" or "event"
-void idle_set_blank(bool on);     // fade to black and stay there
+void idle_set_blank(bool on);     // fade to black and stay there, until off or a press, which is consumed
 bool idle_is_dark(void);          // fully dark, the fade included
 // The sleep screen is up: awake is SLEEP_SCREEN_BRIGHTNESS at most, and a touch
 // or press is consumed as a wake-up. Off fades in to the usual level.

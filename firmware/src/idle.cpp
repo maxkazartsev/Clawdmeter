@@ -100,12 +100,16 @@ bool idle_consume_wake_press(void) {
     const uint32_t now = millis();
     last_activity_ms = last_input_ms = last_stir_ms = now;
     stirred_by = "input";
+    // Black was asked for: this press only calls it off, even in the loop that
+    // asked, before the fade's first step.
+    const bool leaving = blank;
+    blank = false;
     if (state == STATE_ASLEEP || state == STATE_FADING_OUT) {
         begin_fade(awake_level(), now);
         state = STATE_FADING_IN;
         return true;
     }
-    if (resting) return true;   // the sleep screen: sleep_screen_tick takes it down
+    if (resting || leaving) return true;   // the sleep screen: sleep_screen_tick takes it down
     // Mid-wake: still swallow this press; the user shouldn't get a
     // half-wake half-action surprise.
     return state == STATE_FADING_IN;
